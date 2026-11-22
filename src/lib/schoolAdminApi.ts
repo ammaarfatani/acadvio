@@ -49,6 +49,8 @@ export const schoolAdminApi = {
     return apiFetch(`/school-admin/timetable?${params.toString()}`);
   },
   createTimetableSlot: (data: any) => apiFetch("/school-admin/timetable", { method: "POST", body: JSON.stringify(data) }),
+  updateTimetableSlot: (slotId: string, data: any) => apiFetch(`/school-admin/timetable/${slotId}`, { method: "PATCH", body: JSON.stringify(data) }),
+  deleteTimetableSlot: (slotId: string) => apiFetch(`/school-admin/timetable/${slotId}`, { method: "DELETE" }),
   getAttendanceReports: (filters: { from?: string; to?: string; classId?: string; sectionId?: string } = {}) => {
     const params = new URLSearchParams(); Object.entries(filters).forEach(([key, value]) => value && params.set(key, value));
     return apiFetch(`/school-admin/attendance/reports?${params.toString()}`);
@@ -153,6 +155,10 @@ export const schoolAdminApi = {
       method: "POST",
       body: JSON.stringify(subjectData),
     }),
+  setSubjectTeachingAssignment: (subjectId: string, data: any) =>
+    apiFetch(`/school-admin/subjects/${subjectId}/teaching-assignment`, { method: "PUT", body: JSON.stringify(data) }),
+  removeSubjectTeachingAssignment: (subjectId: string, data: any) =>
+    apiFetch(`/school-admin/subjects/${subjectId}/teaching-assignment`, { method: "DELETE", body: JSON.stringify(data) }),
 
   // Finance
   getFeeStructures: () => apiFetch("/school-admin/fees/structures"),

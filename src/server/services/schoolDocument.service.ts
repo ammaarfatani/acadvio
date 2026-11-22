@@ -42,6 +42,7 @@ export const documentIssuePermission = (type: DocumentType) =>
     ? "fees.collect"
     : [
           "report-card",
+          "exam-admit-card",
           "transcript",
           "character",
           "leaving",
@@ -60,6 +61,7 @@ export const documentPermission = (type: DocumentType) =>
     ? "fees.view"
     : [
           "report-card",
+          "exam-admit-card",
           "transcript",
           "character",
           "leaving",

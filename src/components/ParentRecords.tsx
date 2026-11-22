@@ -6,6 +6,7 @@ import { PageHeading } from "./ProductUI";
 import { StudentAvatar } from "./StudentAvatar";
 import { Presence } from "@/components/Motion";
 import ParentWeeklyTimetable from "./ParentWeeklyTimetable";
+import ParentExamHistory from "./ParentExamHistory";
 import ParentFinanceRecords from "./ParentFinanceRecords";
 import ParentFeePayment from "./ParentFeePayment";
 import AnnualMarksheet from "./AnnualMarksheet";
@@ -61,6 +62,22 @@ export default function ParentRecords({
   const monthPresent = visibleAttendance.filter((a: any) =>
     ["PRESENT", "LATE"].includes(a.status),
   ).length;
+  async function openAdmitCardPdf(card: any, mode: "preview" | "download" | "print") {
+    const popup = mode !== "download" ? window.open("about:blank", "_blank") : null;
+    try {
+      if (!selected) throw new Error("Select a child first.");
+      const response = await import("@/lib/api").then(({ apiFetch }) => apiFetch(`/parent/children/${selected}/admit-cards/${card._id}/pdf`));
+      const bytes = Uint8Array.from(atob(response.data.file), (character) => character.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+      if (mode === "download") {
+        const link = document.createElement("a"); link.href = url; link.download = response.data.filename; link.click();
+      } else if (popup) {
+        popup.location.href = url;
+        if (mode === "print") popup.addEventListener("load", () => popup.print(), { once: true });
+      }
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e: any) { popup?.close(); setError(e.message || "Unable to open the admit card."); }
+  }
 
   return (
     <div className="parent-records space-y-6 pb-12">
@@ -134,6 +151,7 @@ export default function ParentRecords({
                   "Profile",
                   "Attendance",
                   ...(exams ? ["Results"] : []),
+                  ...(exams ? ["Admit Cards"] : []),
                   "Timetable",
                 ].map((t) => (
                   <button
@@ -370,6 +388,7 @@ export default function ParentRecords({
                     </p>
                   )}
                 </article>
+                <ParentExamHistory records={data.examHistory || []} onCard={(card, mode) => void openAdmitCardPdf(card, mode)} onResult={(record) => setReport({ kind: "result", record })} />
                 <DataChart
                   title="Published academic performance"
                   kind="line"
@@ -437,6 +456,12 @@ export default function ParentRecords({
                   <p className={box}>Results have not been published yet.</p>
                 )}
               </>
+            )}
+            {tab === "Admit Cards" && exams && (
+              <article className={box}>
+                <h2 className="font-bold">My child&apos;s examination admit cards</h2>
+                {data.examAdmitCards?.length ? <div className="mt-4 space-y-3">{data.examAdmitCards.map((card: any) => <div key={card._id} className="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between"><div><p className="font-semibold">{card.snapshot?.exam?.name || "Examination"}</p><p className="mt-1 text-sm text-zinc-500">{date(card.snapshot?.exam?.startDate)} – {date(card.snapshot?.exam?.endDate)} · {card.snapshot?.student?.className || data.student.className}{card.snapshot?.student?.sectionName ? ` · ${card.snapshot.student.sectionName}` : ""}</p><p className="mt-1 text-xs text-emerald-700">Admit card available · {card.referenceNumber}</p>{card.timetableOutdatedAt && <p className="mt-1 text-xs font-semibold text-amber-700">The school updated this examination timetable. Please download the latest card.</p>}</div><div className="flex flex-wrap gap-2"><button type="button" onClick={() => void openAdmitCardPdf(card, "preview")} className="rounded-lg border px-3 py-2 text-sm">Preview</button><button type="button" onClick={() => void openAdmitCardPdf(card, "download")} className="rounded-lg border px-3 py-2 text-sm">Download PDF</button><button type="button" onClick={() => void openAdmitCardPdf(card, "print")} className="rounded-lg bg-red-700 px-3 py-2 text-sm text-white">Print</button></div></div>)}</div> : <p className="mt-3 text-sm text-zinc-500">No admit cards have been published for this child yet. Upcoming exams appear here when the school releases them.</p>}
+              </article>
             )}
             {tab === "Timetable" && (
               <ParentWeeklyTimetable rows={data.timetable} />

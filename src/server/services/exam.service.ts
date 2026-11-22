@@ -5,6 +5,8 @@ import {
 } from "../../lib/document-templates";
 import { randomUUID } from "crypto";
 import { School } from "../models/school.model";
+import { enqueueAdmitCardGeneration } from "./examAdmitCard.service";
+import { examTimetableReadiness } from "./examTimetable.service";
 import { persistMarks } from "./marksPersistence.service";
 import { configuredGrade } from "./assessmentMath";
 import mongoose from "mongoose";
@@ -21,6 +23,9 @@ import { ClassModel, SectionModel } from "../models/classSection.model";
 import { Subject } from "../models/subject.model";
 import { AcademicSession } from "../models/academicSession.model";
 import { StudentAttendance } from "../models/attendance.model";
+import { TeachingAssignment } from "../models/teacherProfile.model";
+import { ParentProfile } from "../models/parentProfile.model";
+import { TeacherNotification } from "../models/teacherNotification.model";
 
 export class ExamService {
   // 1. DEFAULT GRADING SCALE HELPER
@@ -142,6 +147,9 @@ export class ExamService {
         statusCode: 400,
         message: "Select classes belonging to this school.",
       };
+    const requestedSections = [...new Set((data.sections || []).map(String))];
+    const sections = requestedSections.length ? await SectionModel.find({ _id: { $in: requestedSections }, schoolId, classId: { $in: classes.map((c) => c._id) } }).select("_id classId") : [];
+    if (sections.length !== requestedSections.length) throw { statusCode: 400, message: "Choose sections belonging to the selected examination classes." };
     const session = data.academicSessionId
       ? await AcademicSession.findOne({ _id: data.academicSessionId, schoolId })
       : await AcademicSession.findOne({ schoolId, isCurrent: true });
@@ -163,6 +171,7 @@ export class ExamService {
     data = {
       ...data,
       classes: classes.map((c) => String(c._id)),
+      sections: sections.map((section) => String(section._id)),
       subjects: subjects.map((s) => String(s._id)),
       academicSessionId: session._id,
     };
@@ -182,6 +191,28 @@ export class ExamService {
       details: `Created examination schedule for "${exam.title}".`,
     });
 
+    // Queue draft card creation immediately; branch-local work continues in bounded batches.
+    await enqueueAdmitCardGeneration(schoolId, String(exam._id));
+
+    return exam;
+  }
+
+  static async finalizeExamSchedule(schoolId: string, examId: string, actorName: string) {
+    const exam: any = await ExamSchedule.findOne({ _id: examId, schoolId });
+    if (!exam) throw { statusCode: 404, message: "Examination not found." };
+      const readiness = await examTimetableReadiness(schoolId, examId);
+      if (!readiness.ready) throw { statusCode: 409, message: `Complete the examination timetable before finalizing. ${readiness.missing.length} paper(s) are missing.`, details: readiness };
+      if (exam.status === "DRAFT") {
+        exam.status = "SCHEDULED"; await exam.save();
+        const assignments: any[] = await TeachingAssignment.find({schoolId,academicSessionId:exam.academicSessionId,status:"ACTIVE",classId:{$in:exam.classes}}).select("teacherUserId classId sectionId subjectId").lean();
+        const teacherIds=[...new Set(assignments.map(assignment=>String(assignment.teacherUserId)))];
+        for(const teacherUserId of teacherIds)await TeacherNotification.updateOne({schoolId,teacherUserId,dedupeKey:`exam-published:${examId}`},{$setOnInsert:{schoolId,teacherUserId,dedupeKey:`exam-published:${examId}`,title:`${exam.title} timetable published`,message:"Your assigned examination papers are available in My Examination Schedule.",href:"/teacher/examinations",isRead:false}},{upsert:true});
+        const eligibleStudents:any[]=await Student.find({schoolId,classId:{$in:exam.classes},...(exam.sections?.length?{sectionId:{$in:exam.sections}}:{})}).select("_id").lean();
+        const parents:any[]=await ParentProfile.find({schoolId,studentIds:{$in:eligibleStudents.map(student=>student._id)}}).select("userId studentIds").lean();
+        const eligibleIds=new Set(eligibleStudents.map(student=>String(student._id)));
+        for(const parent of parents)for(const studentId of parent.studentIds.map(String).filter((id:string)=>eligibleIds.has(id)))await TeacherNotification.updateOne({schoolId,teacherUserId:parent.userId,dedupeKey:`exam-published:${examId}:${studentId}`},{$setOnInsert:{schoolId,teacherUserId:parent.userId,studentId,dedupeKey:`exam-published:${examId}:${studentId}`,title:`${exam.title} timetable published`,message:"Your child's examination timetable is available in Academics.",href:"/parent/academics",isRead:false}},{upsert:true});
+      }
+    await AuditLog.create({ schoolId, action: "EXAM_SCHEDULE_FINALIZED", performedByName: actorName, details: `Finalized examination schedule ${exam.title}; draft admit cards may now be published.` });
     return exam;
   }
 

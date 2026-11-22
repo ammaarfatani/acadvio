@@ -52,6 +52,7 @@ import { ClassCategory } from "../models/classCategory.model";
 import { feeCollectionExcel, feeCollectionPdf, feeCollectionReport } from "../services/feeCollectionReport.service";
 import { feeCollectionMatrixExcel, feeCollectionMatrixPdf, feeCollectionMatrixReport } from "../services/feeCollectionMatrixReport.service";
 import { feeCollectionMatrixFiltersSchema, feeCollectionMatrixRequestSchema } from "../../lib/fee-collection-matrix-request";
+import { buildStudentFeeDirectory, exportStudentFeeDirectory, studentFeeDirectoryOptions, StudentFeeDirectoryFilters } from "../services/studentFeeDirectory.service";
 const router = Router(),
   id = z.string().regex(/^[a-f0-9]{24}$/i);
 const handle =
@@ -128,6 +129,45 @@ const feeCollectionInput = z.object({
   fromMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
   toMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
 }).strict();
+const studentFeeDirectoryFilters = z.object({
+  feeStructureIds: z.array(id).max(100).default([]),
+  feeCategory: z.enum(["ALL", "FREE", "PAID", "UNASSIGNED"]).default("ALL"),
+  classCategoryId: id.or(z.literal("")).default(""),
+  classId: id.or(z.literal("")).default(""),
+  sectionId: id.or(z.literal("")).default(""),
+  status: z.enum(["ALL", "ACTIVE", "INACTIVE"]).default("ALL"),
+  search: z.string().trim().max(100).default(""),
+  page: z.number().int().min(1).max(100000).default(1),
+  pageSize: z.union([z.literal(25), z.literal(50), z.literal(100)]).default(25),
+  sortBy: z.enum(["studentName", "studentId", "admissionNumber", "guardianName", "className", "sectionName", "categoryName", "feeStructureTitle", "originalFee", "concessionAmount", "effectiveMonthlyFee", "feeStatus", "studentStatus"]).default("studentName"),
+  sortOrder: z.enum(["asc", "desc"]).default("asc"),
+}).strict();
+const requireFeeDirectory = (user: AuthenticatedUser) => {
+  if (!user.permissions?.includes("fees.view")) throw { statusCode: 403, message: "Fee report permission is required." };
+};
+router.get("/student-fee-directory/options", handle(async (req, res) => {
+  requireFeeDirectory(req.user);
+  return sendSuccess(res, await studentFeeDirectoryOptions(req.user));
+}));
+router.post("/student-fee-directory/preview", handle(async (req, res) => {
+  requireFeeDirectory(req.user);
+  const filters = studentFeeDirectoryFilters.parse(req.body) as StudentFeeDirectoryFilters;
+  const report = await buildStudentFeeDirectory(req.user, filters);
+  await audit(req.user, "STUDENT_FEE_DIRECTORY_PREVIEW", { filters, total: report.total });
+  return sendSuccess(res, { report });
+}));
+router.post("/student-fee-directory/export", handle(async (req, res) => {
+  requireFeeDirectory(req.user);
+  const input = z.object({ ...studentFeeDirectoryFilters.shape, format: z.enum(["xlsx", "pdf"]) }).strict().parse(req.body);
+  const { format, ...rawFilters } = input;
+  const filters = rawFilters as StudentFeeDirectoryFilters;
+  const file = await exportStudentFeeDirectory(req.user, filters, format);
+  await audit(req.user, "STUDENT_FEE_DIRECTORY_EXPORT", { filters, format });
+  res.set("Content-Type", file.contentType);
+  res.set("Content-Disposition", `attachment; filename="${file.filename}"`);
+  res.set("Content-Length", String(file.data.length));
+  return res.send(file.data);
+}));
 const feeCollectionExportInput = feeCollectionInput.extend({ format: z.enum(["preview", "pdf", "xlsx"]).default("preview") }).strict().superRefine((v, ctx) => {
   if (v.period === "month" && !v.month) ctx.addIssue({ code: "custom", path: ["month"], message: "Select a reporting month." });
   if (v.period === "range" && (!v.fromMonth || !v.toMonth)) ctx.addIssue({ code: "custom", path: ["fromMonth"], message: "Select both range months." });

@@ -1679,6 +1679,7 @@ export class UniversalImportService {
                   employeeId: d.employeeId,
                   qualification: d.qualification,
                   phone: d.phone,
+                  teachingAssignmentsManaged: true,
                 });
               }
 

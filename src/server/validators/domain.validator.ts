@@ -229,6 +229,7 @@ export const SubjectCreateSchema = z
     passingMarks: amount.optional(),
     teacherId: id.optional(),
     teacherName: z.string().optional(),
+    teachingAssignment: z.object({ academicSessionId: id, sectionId: id, teacherId: id }).optional(),
   })
   .refine(
     (value) =>
@@ -240,6 +241,18 @@ export const SubjectCreateSchema = z
       path: ["passingMarks"],
     },
   );
+
+export const SubjectTeachingAssignmentSchema = z.object({
+  academicSessionId: id,
+  sectionId: id,
+  teacherId: id,
+  replaceTeacher: z.boolean().optional().default(false),
+});
+
+export const SubjectTeachingAssignmentDeleteSchema = z.object({
+  academicSessionId: id,
+  sectionId: id,
+});
 
 const attendanceRecord = z.object({
   studentId: id,
@@ -392,9 +405,12 @@ export const ExamScheduleSchema = z
     academicSessionId: z.string().optional(),
     academicSessionName: z.string().optional(),
     classes: z.array(z.string()).min(1, "Select at least one class."),
+    sections: z.array(id).optional(),
     subjects: z.array(z.string()).optional(),
     startDate: date,
     endDate: date,
+    status: z.enum(["DRAFT", "SCHEDULED"]).optional(),
+    center: z.string().trim().max(160).optional(),
   })
   .refine((value) => value.endDate >= value.startDate, {
     message: "End date must be on or after the start date.",
@@ -518,6 +534,7 @@ export const TeacherAdminCreateSchema = z.object({
     .array(
       z.object({
         academicSessionId: id,
+        classCategoryId: id.optional(),
         classId: id,
         sectionId: id,
         subjectId: id,
@@ -620,6 +637,7 @@ export const TimetableSlotSchema = z
     message: "End time must be after start time.",
     path: ["endTime"],
   });
+export const TimetableSlotUpdateSchema = TimetableSlotSchema;
 export const LeaveRequestSchema = z
   .object({
     leaveType: z.enum(["Casual", "Sick", "Earned", "Maternity", "Unpaid"]),

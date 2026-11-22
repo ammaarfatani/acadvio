@@ -13,23 +13,9 @@ import { Text, Select } from "@/components/WorkforceUI";
 import { schoolAdminApi } from "@/lib/schoolAdminApi";
 import { TeacherHistoryModal } from "@/components/TeacherHistoryModal";
 
-type AssignmentDraft = {
-  academicSessionId: string;
-  classId: string;
-  sectionId: string;
-  subjectId: string;
-  sections: any[];
-  subjects: any[];
-};
-const newAssignment = (academicSessionId = ""): AssignmentDraft => ({
-  academicSessionId,
-  classId: "",
-  sectionId: "",
-  subjectId: "",
-  sections: [],
-  subjects: [],
-});
-
+type ResponsibilityClass = { classId: string; sections: any[]; subjects: any[]; sectionIds: string[]; subjectIds: string[]; classTeacherSectionIds: string[]; sectionSearch: string; subjectSearch: string };
+type ResponsibilityDraft = { id: string; academicSessionId: string; categoryIds: string[]; categorySearch: string; classSearch: string; classIds: string[]; allClasses: boolean; classRows: ResponsibilityClass[] };
+const newResponsibility = (academicSessionId = ""): ResponsibilityDraft => ({ id: globalThis.crypto?.randomUUID?.() || `assignment-${Date.now()}-${Math.random().toString(36).slice(2)}`, academicSessionId, categoryIds: [], categorySearch: "", classSearch: "", classIds: [], allClasses: false, classRows: [] });
 import { BulkImportModal } from "@/components/BulkImportModal";
 
 export default function TeachersPage() {
@@ -42,6 +28,7 @@ export default function TeachersPage() {
     salary: "",
   });
   const [classes, setClasses] = useState<any[]>([]);
+  const [categories, setCategories] = useState<any[]>([]);
   const [sessions, setSessions] = useState<any[]>([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState(""),
@@ -55,7 +42,7 @@ export default function TeachersPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [viewHistoryId, setViewHistoryId] = useState<string | null>(null);
-  const [assignments, setAssignments] = useState<AssignmentDraft[]>([]);
+  const [responsibilities, setResponsibilities] = useState<ResponsibilityDraft[]>([]);
   const [form, setForm] = useState({
     name: "",
     email: "",
@@ -80,6 +67,7 @@ export default function TeachersPage() {
       } catch {}
       setClasses(classRes?.data || []);
       setSessions(sessionRes?.data || []);
+      try { setCategories((await schoolAdminApi.getClassCategories({ status: "ACTIVE" }))?.data || []); } catch { setCategories([]); }
     } catch (e: any) {
       setError(e?.message || "Unable to load teachers.");
     } finally {
@@ -103,52 +91,34 @@ export default function TeachersPage() {
       employeeId: "",
       phone: "",
     });
-    setAssignments([]);
+    setResponsibilities([]);
     setModalOpen(false);
   };
 
-  const updateAssignment = async (
-    index: number,
-    key: keyof AssignmentDraft,
-    value: string,
-  ) => {
-    setAssignments((rows) =>
-      rows.map((row, rowIndex) =>
-        rowIndex === index
-          ? {
-              ...row,
-              [key]: value,
-              ...(key === "classId"
-                ? { sectionId: "", subjectId: "", sections: [], subjects: [] }
-                : {}),
-            }
-          : row,
-      ),
-    );
-    if (key === "classId" && value) {
-      try {
-        const [sectionRes, subjectRes] = await Promise.all([
-          schoolAdminApi.getSections(value),
-          schoolAdminApi.getSubjects(value),
-        ]);
-        setAssignments((rows) =>
-          rows.map((row, rowIndex) =>
-            rowIndex === index
-              ? {
-                  ...row,
-                  sections: sectionRes?.data || [],
-                  subjects: subjectRes?.data || [],
-                }
-              : row,
-          ),
-        );
-      } catch (e: any) {
-        setError(e?.message || "Could not load assignments for this class.");
-      }
-    }
+  const selectResponsibilityClasses = async (index: number, value: string[]) => {
+    const group = responsibilities[index];
+    const categoryClasses = group.categoryIds.length ? classes.filter(c => group.categoryIds.includes(String(c.classCategoryId?._id || c.classCategoryId || ""))) : classes;
+    const classIds = value.includes("__ALL__") ? categoryClasses.map(c => String(c._id)) : value.filter(Boolean);
+    const oldRows = new Map(group.classRows.map(row => [row.classId, row]));
+    try {
+      const rows = await Promise.all(classIds.map(async classId => {
+        const old = oldRows.get(classId); if (old) return old;
+        const [sectionRes, subjectRes] = await Promise.all([schoolAdminApi.getSections(classId), schoolAdminApi.getSubjects(classId)]);
+      return { classId, sections: sectionRes?.data || [], subjects: subjectRes?.data || [], sectionIds: [], subjectIds: [], classTeacherSectionIds: [], sectionSearch: "", subjectSearch: "" };
+      }));
+      setResponsibilities(current => current.map((item, i) => i === index ? { ...item, classIds, allClasses: value.includes("__ALL__"), classRows: rows } : item));
+      setError("");
+    } catch (e: any) { setError(e?.message || "Could not load sections and subjects for the selected classes."); }
   };
 
-  const openEdit = (teacher: any) => {
+  const editResponsibilityClass = (groupIndex: number, classId: string, key: "sectionIds" | "subjectIds" | "classTeacherSectionIds" | "sectionSearch" | "subjectSearch", values: string[] | string) => setResponsibilities(current => current.map((group, i) => i !== groupIndex ? group : { ...group, classRows: group.classRows.map(row => {
+    if (row.classId !== classId) return row;
+    if (key === "sectionIds" && Array.isArray(values)) return { ...row, sectionIds: values, classTeacherSectionIds: row.classTeacherSectionIds.filter(id => values.includes(id)) };
+    if (key === "classTeacherSectionIds" && Array.isArray(values)) return { ...row, classTeacherSectionIds: [...new Set(values)].filter(id => row.sectionIds.includes(id)) };
+    return { ...row, [key]: values };
+  }) }));
+
+  const openEdit = async (teacher: any) => {
     setEditing(teacher);
     setForm({
       name: teacher.name || "",
@@ -158,16 +128,48 @@ export default function TeachersPage() {
       employeeId: teacher.profile?.employeeId || "",
       phone: teacher.profile?.phone || "",
     });
-    setAssignments(
-      (teacher.classAssignments || []).map((a: any) => ({
-        academicSessionId: a.academicSessionId?._id || "",
-        classId: a.classId?._id || "",
-        sectionId: a.sectionId?._id || "",
-        subjectId: a.subjectId?._id || "",
-        sections: a.sectionId ? [a.sectionId] : [],
-        subjects: a.subjectId ? [a.subjectId] : [],
-      })),
-    );
+    const groups = new Map<string, ResponsibilityDraft>();
+    const getGroup = (sessionId: string, categoryId: string) => {
+      const key = `${sessionId}:${categoryId}`;
+      let group = groups.get(key);
+      if (!group) { group = { ...newResponsibility(sessionId), categoryIds: categoryId ? [categoryId] : [], categorySearch: "", classSearch: "", classIds: [], allClasses: false, classRows: [] }; groups.set(key, group); }
+      return group;
+    };
+    for (const a of (teacher.assignments || []).filter((item: any) => item.status === "ACTIVE" && item.academicSessionId?.isArchived !== true)) {
+      const sessionId = String(a.academicSessionId?._id || a.academicSessionId || "");
+      const classId = String(a.classId?._id || a.classId || "");
+      const categoryId = String(a.classCategoryId?._id || a.classCategoryId || a.classId?.classCategoryId?._id || a.classId?.classCategoryId || "");
+      const group = getGroup(sessionId, categoryId);
+      if (!group.classIds.includes(classId)) group.classIds.push(classId);
+      let row = group.classRows.find(item => item.classId === classId);
+      if (!row) { row = { classId, sections: [], subjects: [], sectionIds: [], subjectIds: [], classTeacherSectionIds: [], sectionSearch: "", subjectSearch: "" }; group.classRows.push(row); }
+      const sectionId = String(a.sectionId?._id || a.sectionId || "");
+      const subjectId = String(a.subjectId?._id || a.subjectId || "");
+      if (sectionId && !row.sectionIds.includes(sectionId)) row.sectionIds.push(sectionId);
+      if (subjectId && !row.subjectIds.includes(subjectId)) row.subjectIds.push(subjectId);
+    }
+    for (const a of teacher.classAssignments || []) {
+      const sessionId = String(a.academicSessionId?._id || a.academicSessionId || "");
+      const classId = String(a.classId?._id || a.classId || "");
+      const sectionId = String(a.sectionId?._id || a.sectionId || "");
+      if (!sessionId || !classId || !sectionId) continue;
+      const categoryId = String(a.classId?.classCategoryId?._id || a.classId?.classCategoryId || "");
+      const group = getGroup(sessionId, categoryId);
+      if (!group.classIds.includes(classId)) group.classIds.push(classId);
+      let row = group.classRows.find(item => item.classId === classId);
+      if (!row) { row = { classId, sections: [], subjects: [], sectionIds: [], subjectIds: [], classTeacherSectionIds: [], sectionSearch: "", subjectSearch: "" }; group.classRows.push(row); }
+      if (!row.classTeacherSectionIds.includes(sectionId)) row.classTeacherSectionIds.push(sectionId);
+      if (!row.sectionIds.includes(sectionId)) row.sectionIds.push(sectionId);
+    }
+    try {
+      await Promise.all([...groups.values()].map(async group => {
+        group.classRows = await Promise.all(group.classRows.map(async row => {
+          const [sectionRes, subjectRes] = await Promise.all([schoolAdminApi.getSections(row.classId), schoolAdminApi.getSubjects(row.classId)]);
+          return { ...row, sections: sectionRes?.data || [], subjects: subjectRes?.data || [] };
+        }));
+      }));
+    } catch (e: any) { setError(e?.message || "Could not load saved teaching assignments. No teacher changes were made."); return; }
+    setResponsibilities(groups.size ? [...groups.values()] : [newResponsibility(sessions.find((s: any) => s.isCurrent)?._id || "")]);
     setModalOpen(true);
   };
 
@@ -176,13 +178,23 @@ export default function TeachersPage() {
     setSaving(true);
     setError("");
     setNotice("");
-    const cleanAssignments = assignments
-      .filter((a) => a.academicSessionId && a.classId && a.sectionId)
-      .map(({ academicSessionId, classId, sectionId }) => ({
-        academicSessionId,
-        classId,
-        sectionId,
-      }));
+    const cleanAssignments = responsibilities.flatMap(group => group.classRows.flatMap(row => row.classTeacherSectionIds.map(sectionId => ({ academicSessionId: group.academicSessionId, classId: row.classId, sectionId }))));
+    const teachingAssignments = responsibilities.flatMap(group => group.classRows.flatMap(row => row.sectionIds.flatMap(sectionId => row.subjectIds.map(subjectId => {
+      const categoryId = classes.find(c => String(c._id) === row.classId)?.classCategoryId;
+      return { academicSessionId: group.academicSessionId, ...(categoryId ? { classCategoryId: String(categoryId._id || categoryId) } : {}), classId: row.classId, sectionId, subjectId };
+    }))));
+    const assignmentKeys = teachingAssignments.map(item => [item.academicSessionId, item.classId, item.sectionId, item.subjectId].join(":"));
+    const uniqueClassAssignments = [...new Map(cleanAssignments.map(item => [[item.academicSessionId, item.classId, item.sectionId].join(":"), item])).values()];
+    if (!teachingAssignments.length && !uniqueClassAssignments.length) {
+      setError("Add at least one subject teaching assignment or class teacher responsibility before saving the teacher.");
+      setSaving(false);
+      return;
+    }
+    if (new Set(assignmentKeys).size !== assignmentKeys.length) {
+      setError("The same class, section, and subject assignment appears more than once. Remove the duplicate before saving.");
+      setSaving(false);
+      return;
+    }
     try {
       if (editing) {
         await schoolAdminApi.updateTeacher(editing._id, {
@@ -190,7 +202,8 @@ export default function TeachersPage() {
           qualification: form.qualification,
           employeeId: form.employeeId || undefined,
           phone: form.phone || undefined,
-          classAssignments: cleanAssignments,
+          classAssignments: uniqueClassAssignments,
+          assignments: teachingAssignments,
         });
         setNotice("Teacher and assigned classes updated.");
       } else {
@@ -206,7 +219,8 @@ export default function TeachersPage() {
                     : Number(employmentForm.salary),
               }
             : {}),
-          classAssignments: cleanAssignments,
+          classAssignments: uniqueClassAssignments,
+          assignments: teachingAssignments,
         });
         setNotice("Teacher account and assigned classes created.");
       }
@@ -285,7 +299,10 @@ export default function TeachersPage() {
                   employeeId: "",
                   phone: "",
                 });
-                setAssignments([]);
+                setEmploymentForm({ department: "", joiningDate: "", salary: "" });
+
+                setResponsibilities([newResponsibility(sessions.find((s) => s.isCurrent)?._id || "")]);
+                setError("");
                 setModalOpen(true);
               }}
               className="inline-flex items-center gap-2 rounded-xl bg-school-primary px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-school-primary-hover"
@@ -460,7 +477,7 @@ export default function TeachersPage() {
 
                   <div className="border-t border-zinc-100 pt-3 space-y-1.5">
                     <h3 className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                      Assigned Classes
+                      Class Teacher Responsibilities
                     </h3>
                     {teacher.classAssignments?.length ? (
                       <ul className="space-y-1 text-xs">
@@ -578,7 +595,7 @@ export default function TeachersPage() {
           <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-zinc-950/50 p-3 sm:p-6">
             <form
               onSubmit={save}
-              className="my-auto max-h-[95vh] w-full max-w-3xl space-y-5 overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl sm:p-7"
+              className="my-auto max-h-[95vh] w-full max-w-5xl space-y-5 overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-5 shadow-2xl sm:p-7"
             >
               <div className="flex items-start justify-between">
                 <div>
@@ -709,120 +726,46 @@ export default function TeachersPage() {
                   )}
                 </section>
               )}
-              <section className="space-y-3">
-                <div className="flex items-center justify-between">
+              <section className="space-y-3 rounded-xl border border-red-100 bg-red-50/30 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <h3 className="font-bold text-xs uppercase tracking-wider text-zinc-700">
-                      Assigned Classes
-                    </h3>
-                    <p className="text-[11px] text-zinc-500">
-                      Choose a session, class and section. Subject allocations
-                      remain in Subjects.
-                    </p>
+                    <h3 className="font-bold text-xs uppercase tracking-wider text-zinc-800">Teaching Responsibilities</h3>
+                    <p className="mt-1 text-[11px] text-zinc-600">Choose existing school categories, classes, sections, and only subjects mapped to each class. “All Categories” and “All Classes” resolve to the current eligible classes and are saved as a snapshot; future categories and classes are not added automatically.</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAssignments((rows) => [
-                        ...rows,
-                        newAssignment(
-                          sessions.find((s) => s.isCurrent)?._id || "",
-                        ),
-                      ])
-                    }
-                    className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-bold text-zinc-800 hover:bg-zinc-50"
-                  >
-                    + Assign Class
-                  </button>
+                  <button type="button" onClick={() => setResponsibilities(rows => [...rows, newResponsibility(sessions.find(s => s.isCurrent)?._id || "")])} className="rounded-lg bg-school-primary px-3 py-2 text-xs font-bold text-white">+ Add Another Teaching Assignment</button>
                 </div>
-                {assignments.map((a, index) => (
-                  <div
-                    key={index}
-                    className="grid gap-2 rounded-xl border border-zinc-200 bg-zinc-50 p-3 sm:grid-cols-2 lg:grid-cols-4 text-xs"
-                  >
-                    <label className="grid gap-1">
-                      Academic session
-                      <select
-                        required
-                        value={a.academicSessionId}
-                        onChange={(e) =>
-                          void updateAssignment(
-                            index,
-                            "academicSessionId",
-                            e.target.value,
-                          )
-                        }
-                        className="rounded-lg border bg-white px-2 py-2"
-                      >
-                        <option value="">Select Session</option>
-                        {sessions.map((s) => (
-                          <option key={s._id} value={s._id}>
-                            {s.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="grid gap-1">
-                      Class
-                      <select
-                        required
-                        value={a.classId}
-                        onChange={(e) =>
-                          void updateAssignment(
-                            index,
-                            "classId",
-                            e.target.value,
-                          )
-                        }
-                        className="rounded-lg border bg-white px-2 py-2 font-bold"
-                      >
-                        <option value="">Select Class</option>
-                        {classes.map((c) => (
-                          <option key={c._id} value={c._id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="grid gap-1">
-                      Section
-                      <select
-                        required
-                        value={a.sectionId}
-                        onChange={(e) =>
-                          void updateAssignment(
-                            index,
-                            "sectionId",
-                            e.target.value,
-                          )
-                        }
-                        className="rounded-lg border bg-white px-2 py-2"
-                      >
-                        <option value="">Select Section</option>
-                        {a.sections.map((s) => (
-                          <option key={s._id} value={s._id}>
-                            {s.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAssignments((rows) =>
-                            rows.filter((_, i) => i !== index),
-                          )
-                        }
-                        className="rounded-lg border border-zinc-200 bg-white px-2 text-zinc-500 hover:text-red-600"
-                      >
-                        <X size={16} />
-                      </button>
+                {!categories.length && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">No active class categories are configured. You can still assign classes under All Categories.</p>}
+                {responsibilities.map((group, index) => {
+                  const eligible = group.categoryIds.length ? classes.filter(c => group.categoryIds.includes(String(c.classCategoryId?._id || c.classCategoryId || ""))) : classes;
+                  return <div key={group.id} className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <label className="grid gap-1 text-xs font-semibold">Academic session<select required value={group.academicSessionId} onChange={e => setResponsibilities(rows => rows.map((item, i) => i === index ? { ...item, academicSessionId: e.target.value } : item))} className="rounded-lg border px-3 py-2"><option value="">Select session</option>{sessions.map(s => <option key={s._id} value={s._id}>{s.name}</option>)}</select></label>
+                      <div className="grid gap-2 text-xs font-semibold"><label htmlFor={`category-search-${group.id}`}>Teaching categories</label><div className="flex flex-wrap gap-1.5">{group.categoryIds.map(categoryId => categories.find(c => String(c._id) === categoryId)).filter(Boolean).map((category: any) => <span key={category._id} className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-1 text-xs text-red-800">{category.name}<button type="button" aria-label={`Remove ${category.name}`} onClick={() => { const categoryIds = group.categoryIds.filter(id => id !== String(category._id)); const nextEligible = classes.filter(c => !categoryIds.length || categoryIds.includes(String(c.classCategoryId?._id || c.classCategoryId || ""))); const classIds = group.classIds.filter(id => nextEligible.some(c => String(c._id) === id)); setResponsibilities(rows => rows.map((item, i) => i === index ? { ...item, categoryIds, classIds, classRows: item.classRows.filter(row => classIds.includes(row.classId)), allClasses: false } : item)); }} className="font-bold">×</button></span>)}</div><input id={`category-search-${group.id}`} type="search" value={group.categorySearch} onChange={e => setResponsibilities(rows => rows.map((item, i) => i === index ? { ...item, categorySearch: e.target.value } : item))} placeholder="Search categories" className="rounded-lg border px-3 py-2 font-normal"/><div className="flex flex-wrap gap-2">{categories.filter(c => c.name.toLowerCase().includes(group.categorySearch.toLowerCase()) && !group.categoryIds.includes(String(c._id))).map(c => <label key={c._id} className="inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 font-normal"><input type="checkbox" checked={false} onChange={() => setResponsibilities(rows => rows.map((item, i) => i === index ? { ...item, categoryIds: [...item.categoryIds, String(c._id)] } : item))}/>{c.name}</label>)}</div><button type="button" onClick={() => setResponsibilities(rows => rows.map((item, i) => i === index ? { ...item, categoryIds: [], categorySearch: "", classIds: [], classRows: [], allClasses: false } : item))} className="justify-self-start text-[11px] font-semibold text-zinc-500">All Categories · clear category filters</button></div>
                     </div>
-                  </div>
-                ))}
+                    <div className="grid gap-2 text-xs font-semibold"><div className="flex items-center justify-between"><span>Assigned classes</span><button type="button" onClick={() => void selectResponsibilityClasses(index, ["__ALL__"])} className="text-red-700">All Classes in scope</button></div><div className="flex flex-wrap gap-1.5">{group.classRows.map(row => <span key={row.classId} className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-1 text-xs text-red-800">{classes.find(c => String(c._id) === row.classId)?.name || "Class"}<button type="button" aria-label="Remove class" onClick={() => void selectResponsibilityClasses(index, group.classIds.filter(id => id !== row.classId))} className="font-bold">×</button></span>)}</div><input type="search" aria-label="Search available classes" value={group.classSearch} onChange={e => setResponsibilities(rows => rows.map((item, i) => i === index ? { ...item, classSearch: e.target.value } : item))} placeholder="Search available classes" className="rounded-lg border px-3 py-2 font-normal"/><div className="grid max-h-56 gap-1 overflow-y-auto rounded-lg border p-2 sm:grid-cols-2">{eligible.filter(c => c.name.toLowerCase().includes(group.classSearch.toLowerCase())).map(c => { const id = String(c._id); const checked = group.classIds.includes(id); return <label key={id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-2 font-normal hover:bg-zinc-50"><input type="checkbox" checked={checked} onChange={() => void selectResponsibilityClasses(index, checked ? group.classIds.filter(value => value !== id) : [...group.classIds, id])}/><span>{c.name}</span></label>; })}{!eligible.length && <span className="p-2 font-normal text-zinc-500">No classes are available in this category.</span>}</div></div>
+                    {group.classRows.map(row => <div key={row.classId} className="grid gap-4 rounded-lg bg-zinc-50 p-3 sm:grid-cols-2 xl:grid-cols-3">
+                      <p className="self-start text-xs font-bold">{classes.find(c => String(c._id) === row.classId)?.name || "Class"}</p>
+                      <div className="grid content-start gap-2 text-xs font-semibold">
+                        <div className="flex justify-between"><span>Sections</span><span className="flex gap-2 font-normal"><button type="button" onClick={() => editResponsibilityClass(index, row.classId, "sectionIds", row.sections.map(s => String(s._id)))} className="text-red-700">Select all</button><button type="button" onClick={() => editResponsibilityClass(index, row.classId, "sectionIds", [])} className="text-zinc-500">Clear</button></span></div>
+                        <input type="search" aria-label={`Search sections for ${classes.find(c => String(c._id) === row.classId)?.name || "class"}`} value={row.sectionSearch} onChange={e => editResponsibilityClass(index, row.classId, "sectionSearch", e.target.value)} placeholder="Search sections" className="rounded-lg border bg-white px-2 py-2 font-normal" />
+                        <div className="flex flex-wrap gap-2">{row.sections.filter(s => s.name.toLowerCase().includes(row.sectionSearch.toLowerCase())).map(s => {
+                          const selected = row.sectionIds.includes(String(s._id));
+                          return <div key={s._id} className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-2 ${selected ? "border-red-200 bg-red-50" : "bg-white"}`}>
+                            <label className="inline-flex cursor-pointer items-center gap-2 font-normal"><input type="checkbox" checked={selected} onChange={() => editResponsibilityClass(index, row.classId, "sectionIds", selected ? row.sectionIds.filter(id => id !== String(s._id)) : [...row.sectionIds, String(s._id)])} />{s.name}</label>
+                            {selected && <label className="inline-flex items-center gap-1 border-l pl-2 text-[10px] font-normal text-zinc-600"><input aria-label={`Class teacher for ${s.name}`} type="checkbox" checked={row.classTeacherSectionIds.includes(String(s._id))} onChange={e => editResponsibilityClass(index, row.classId, "classTeacherSectionIds", e.target.checked ? [...row.classTeacherSectionIds, String(s._id)] : row.classTeacherSectionIds.filter(id => id !== String(s._id)))} />Class teacher</label>}
+                          </div>;
+                        })}</div>
+                        {!row.sections.length && <span className="font-normal text-zinc-500">No sections configured.</span>}
+                        <span className="font-normal text-[10px] text-zinc-500">Select one or more sections. Mark “Class teacher” on selected sections where applicable.</span>
+                      </div>
+                      <div className="grid content-start gap-2 text-xs font-semibold"><div className="flex justify-between"><span>Teaching subjects</span><span className="flex gap-2 font-normal"><button type="button" onClick={() => editResponsibilityClass(index, row.classId, "subjectIds", row.subjects.map(s => String(s._id)))} className="text-red-700">All Subjects</button><button type="button" onClick={() => editResponsibilityClass(index, row.classId, "subjectIds", [])} className="text-zinc-500">Clear</button></span></div><div className="flex flex-wrap gap-1">{row.subjectIds.map(id => row.subjects.find(s => String(s._id) === id)).filter(Boolean).map((subject: any) => <span key={subject._id} className="rounded-full bg-red-50 px-2 py-1 text-[10px] text-red-800">{subject.name}</span>)}</div><input type="search" aria-label={`Search subjects for ${classes.find(c => String(c._id) === row.classId)?.name || "class"}`} value={row.subjectSearch} onChange={e => editResponsibilityClass(index, row.classId, "subjectSearch", e.target.value)} placeholder="Search mapped subjects" className="rounded-lg border bg-white px-2 py-2 font-normal"/><div className="grid max-h-36 gap-1 overflow-y-auto rounded-lg border bg-white p-2">{row.subjects.filter(s => s.name.toLowerCase().includes(row.subjectSearch.toLowerCase())).map(s => <label key={s._id} className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 font-normal hover:bg-zinc-50"><input type="checkbox" checked={row.subjectIds.includes(String(s._id))} onChange={() => editResponsibilityClass(index, row.classId, "subjectIds", row.subjectIds.includes(String(s._id)) ? row.subjectIds.filter(id => id !== String(s._id)) : [...row.subjectIds, String(s._id)])}/>{s.name}</label>)}</div>{!row.subjects.length && <span className="font-normal text-zinc-500">No subjects mapped to this class.</span>}</div>
+                    </div>)}
+                    {group.classRows.length > 0 && <p className="text-[11px] text-zinc-500">Scope: {group.categoryIds.length ? group.categoryIds.map(id => categories.find(c => String(c._id) === id)?.name).filter(Boolean).join(", ") : "All Categories"} · {group.classRows.length} selected class(es). Each class keeps its own section and subject mappings.</p>}
+                    <div className="flex justify-end"><button type="button" onClick={() => setResponsibilities(rows => rows.filter((_, i) => i !== index))} className="rounded-lg border px-3 py-1.5 text-xs font-semibold text-red-700">Remove assignment group</button></div>
+                  </div>;
+                })}
+                {!responsibilities.length && <p className="rounded-lg border border-dashed p-4 text-center text-xs text-zinc-500">No teaching assignments yet. Add a group to assign subjects and classes.</p>}
               </section>
-
               <div className="flex justify-end gap-2 border-t border-zinc-100 pt-4">
                 <button
                   type="button"

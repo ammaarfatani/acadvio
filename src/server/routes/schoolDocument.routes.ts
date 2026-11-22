@@ -234,6 +234,10 @@ router.put(
             .array(z.enum(["student", "parents", "addresses", "medical"]))
             .length(4)
             .refine((v) => new Set(v).size === 4),
+          admitCardTemplate: z.enum(["CLASSIC_ACADEMIC", "MODERN_PROFESSIONAL", "MINIMAL_COMPACT", "FORMAL_EXAMINATION"]),
+          admitCardLayout: z.enum(["ONE_PER_PAGE", "TWO_PER_PAGE", "COMPACT"]),
+          examInstructions: z.string().max(500),
+          showQrCode: z.boolean(),
         })
         .partial()
         .strict();

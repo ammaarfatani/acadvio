@@ -23,6 +23,7 @@ import { hasFeature } from "../../lib/plan-features";
 import { sendSuccess } from "../utils/response.util";
 import { annualMarksheet } from "../services/marksheet.service";
 import { marksheetPdf } from "../services/marksheetPdf.service";
+import { getParentAdmitCardPdf, getParentAdmitCards } from "../services/examAdmitCard.service";
 const router = Router();
 router.use(authenticate);
 const id = z.string().regex(/^[a-f0-9]{24}$/i);
@@ -53,6 +54,23 @@ router.get(
     }
   },
 );
+router.get("/children/:id/admit-cards", requireExactUserType(UserType.PARENT), requirePermission("children.view"), async (req, res, next) => {
+  try {
+    if (!hasFeature(req.user!.plan, "EXAMINATIONS")) throw { statusCode: 403, message: "Examinations are not included in this subscription." };
+    const studentId = id.parse(req.params.id);
+    await linkedChild(req.user!, studentId);
+    return sendSuccess(res, await getParentAdmitCards(req.user!.schoolId!, studentId));
+  } catch (error) { next(error); }
+});
+router.get("/children/:id/admit-cards/:cardId/pdf", requireExactUserType(UserType.PARENT), requirePermission("children.view"), async (req, res, next) => {
+  try {
+    if (!hasFeature(req.user!.plan, "EXAMINATIONS")) throw { statusCode: 403, message: "Examinations are not included in this subscription." };
+    const studentId = id.parse(req.params.id), cardId = id.parse(req.params.cardId);
+    await linkedChild(req.user!, studentId);
+    const result = await getParentAdmitCardPdf(req.user!.schoolId!, studentId, cardId);
+    return sendSuccess(res, { file: result.file.toString("base64"), filename: result.filename });
+  } catch (error) { next(error); }
+});
 router.get(
   "/children/:id/marksheet/pdf",
   requireExactUserType(UserType.PARENT),

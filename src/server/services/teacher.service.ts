@@ -20,15 +20,27 @@ import { ClassTeacherAssignment } from "../models/classTeacherAssignment.model";
 import { StudentLifecycleEvent } from "../models/studentLifecycleEvent.model";
 
 export class TeacherService {
+  private static async hasManagedTeachingAssignments(schoolId: string, teacherUserId: string) {
+    const profile: any = await TeacherProfile.findOne({ schoolId, userId: teacherUserId }).select("teachingAssignmentsManaged").lean();
+    return Boolean(profile?.teachingAssignmentsManaged);
+  }
+
   static async getTeacherTimetable(schoolId: string, teacherUserId: string) {
     const session = await AcademicSession.findOne({ schoolId, isCurrent: true }).select("_id");
-    return TimetableSlot.find({ schoolId, teacherId: teacherUserId, ...(session ? { academicSessionId: session._id } : {}) }).populate("classId", "name").populate("sectionId", "name").populate("subjectId", "name").sort({ dayOfWeek: 1, periodNumber: 1 });
+    const [managed, slots, assignments, classTeacherAssignments] = await Promise.all([
+      this.hasManagedTeachingAssignments(schoolId, teacherUserId),
+      TimetableSlot.find({ schoolId, teacherId: teacherUserId, ...(session ? { academicSessionId: session._id } : {}) }).populate("classId", "name").populate("sectionId", "name").populate("subjectId", "name").sort({ dayOfWeek: 1, periodNumber: 1 }).lean(),
+      TeachingAssignment.find({ schoolId, teacherUserId, status: "ACTIVE", ...(session ? { academicSessionId: session._id } : {}) }).select("classId sectionId subjectId").lean(),
+      ClassTeacherAssignment.find({ schoolId, teacherUserId, ...(session ? { academicSessionId: session._id } : {}) }).select("classId sectionId").lean(),
+    ]);
+    if (!managed) return slots;
+    return (slots as any[]).filter(slot => assignments.some((a: any) => String(a.classId) === String(slot.classId?._id || slot.classId) && String(a.sectionId) === String(slot.sectionId?._id || slot.sectionId || "") && String(a.subjectId) === String(slot.subjectId?._id || slot.subjectId)) || classTeacherAssignments.some((a: any) => String(a.classId) === String(slot.classId?._id || slot.classId) && String(a.sectionId) === String(slot.sectionId?._id || slot.sectionId || "")));
   }
 
   static async getTeacherMarksContexts(schoolId: string, teacherUserId: string) {
     const session = await AcademicSession.findOne({ schoolId, isCurrent: true }).select("_id");
     const assignments = await TeachingAssignment.find({ schoolId, teacherUserId, status: "ACTIVE", ...(session ? { academicSessionId: session._id } : {}) }).populate("classId", "name").populate("sectionId", "name").populate("subjectId", "name totalMarks passingMarks").lean();
-    const legacySubjects = await Subject.find({ schoolId, teacherId: teacherUserId }).populate("classId", "name").select("name classId totalMarks passingMarks").lean();
+    const legacySubjects = await this.hasManagedTeachingAssignments(schoolId, teacherUserId) ? [] : await Subject.find({ schoolId, teacherId: teacherUserId }).populate("classId", "name").select("name classId totalMarks passingMarks").lean();
     const groups = new Map<string, any>();
     for (const assignment of assignments as any[]) {
       const classId = String(assignment.classId?._id || assignment.classId); const subjectId = String(assignment.subjectId?._id || assignment.subjectId); const key = `${classId}:${subjectId}`;
@@ -83,24 +95,27 @@ export class TeacherService {
     const currentSession = await AcademicSession.findOne({ schoolId, isCurrent: true }).select("name");
 
     // Find assigned subjects for this teacher
-    const assignments = await TeachingAssignment.find({ schoolId, teacherUserId, status: "ACTIVE", ...(currentSession ? { academicSessionId: currentSession._id } : {}) }).populate("subjectId").populate("classId", "name").populate("sectionId", "name").populate("academicSessionId", "name");
-    const legacySubjects = await Subject.find({ schoolId, teacherId: teacherUserId });
+    const assignments = await TeachingAssignment.find({ schoolId, teacherUserId, status: "ACTIVE", ...(currentSession ? { academicSessionId: currentSession._id } : {}) }).populate("subjectId").populate("classCategoryId", "name").populate({ path: "classId", select: "name classCategoryId", populate: { path: "classCategoryId", select: "name" } }).populate("sectionId", "name").populate("academicSessionId", "name");
+    const classTeacherAssignments = await ClassTeacherAssignment.find({ schoolId, teacherUserId, ...(currentSession ? { academicSessionId: currentSession._id } : {}) }).populate("classId", "name").populate("sectionId", "name").lean();
+    const legacySubjects = profile?.teachingAssignmentsManaged ? [] : await Subject.find({ schoolId, teacherId: teacherUserId });
     const assignedSubjects = [...new Map([...legacySubjects, ...assignments.map((item: any) => item.subjectId)].map((subject: any) => [String(subject._id), subject])).values()];
     const assignedClassIds = assignments.map((item: any) => String(item.classId?._id || item.classId));
     legacySubjects.forEach((subject) => { if (!assignedClassIds.includes(subject.classId.toString())) assignedClassIds.push(subject.classId.toString()); });
+    classTeacherAssignments.forEach((item: any) => { const id = String(item.classId?._id || item.classId); if (!assignedClassIds.includes(id)) assignedClassIds.push(id); });
 
     // Also check timetable slots for assigned classes
     const timetableSlots = await TimetableSlot.find({ schoolId, teacherId: teacherUserId, ...(currentSession ? { academicSessionId: currentSession._id } : {}) });
-    timetableSlots.forEach((slot) => {
+    const effectiveTimetableSlots = (timetableSlots as any[]).filter(slot => !profile?.teachingAssignmentsManaged || assignments.some((a: any) => String(a.classId?._id || a.classId) === String(slot.classId) && String(a.sectionId?._id || a.sectionId) === String(slot.sectionId || "") && String(a.subjectId?._id || a.subjectId) === String(slot.subjectId)) || classTeacherAssignments.some((a: any) => String(a.classId?._id || a.classId) === String(slot.classId) && String(a.sectionId?._id || a.sectionId) === String(slot.sectionId || "")));
+    effectiveTimetableSlots.forEach((slot: any) => {
       if (!assignedClassIds.includes(slot.classId.toString())) {
         assignedClassIds.push(slot.classId.toString());
       }
     });
 
     // Count assigned students
-    const assignmentSectionIds = [...new Set(assignments.map((item: any) => String(item.sectionId?._id || item.sectionId)).filter(Boolean))];
-    const legacyClassIds = [...new Set([...legacySubjects.map((subject: any) => String(subject.classId)), ...timetableSlots.filter((slot: any) => !slot.sectionId).map((slot: any) => String(slot.classId))])];
-    const slotSectionIds = timetableSlots.map((slot: any) => slot.sectionId ? String(slot.sectionId) : "").filter(Boolean);
+    const assignmentSectionIds = [...new Set([...assignments.map((item: any) => String(item.sectionId?._id || item.sectionId)), ...classTeacherAssignments.map((item: any) => String(item.sectionId?._id || item.sectionId))].filter(Boolean))];
+    const legacyClassIds = [...new Set([...legacySubjects.map((subject: any) => String(subject.classId)), ...effectiveTimetableSlots.filter((slot: any) => !slot.sectionId).map((slot: any) => String(slot.classId))])];
+    const slotSectionIds = effectiveTimetableSlots.map((slot: any) => slot.sectionId ? String(slot.sectionId) : "").filter(Boolean);
     const totalAssignedStudents = await Student.countDocuments({ schoolId, status: "ACTIVE", $or: [
       ...(legacyClassIds.length ? [{ classId: { $in: legacyClassIds } }] : []),
       ...([...assignmentSectionIds, ...slotSectionIds].length ? [{ sectionId: { $in: [...new Set([...assignmentSectionIds, ...slotSectionIds])] } }] : []),
@@ -117,13 +132,14 @@ export class TeacherService {
       dayOfWeek: todayName,
       ...(currentSession ? { academicSessionId: currentSession._id } : {}),
     }).populate("classId", "name").populate("sectionId", "name").populate("subjectId", "name").sort({ startTime: 1 });
+    const authorizedTodayTimetable = (todayTimetable as any[]).filter(slot => !profile?.teachingAssignmentsManaged || assignments.some((a: any) => String(a.classId?._id || a.classId) === String(slot.classId?._id || slot.classId) && String(a.sectionId?._id || a.sectionId) === String(slot.sectionId?._id || slot.sectionId || "") && String(a.subjectId?._id || a.subjectId) === String(slot.subjectId?._id || slot.subjectId)) || classTeacherAssignments.some((a: any) => String(a.classId?._id || a.classId) === String(slot.classId?._id || slot.classId) && String(a.sectionId?._id || a.sectionId) === String(slot.sectionId?._id || slot.sectionId || "")));
 
     // Pending attendance check for today
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const attendanceDocs = await StudentAttendance.find({ schoolId, markedByUserId: teacherUserId, date: today }).select("classId sectionId").lean();
     const markedKeys = new Set(attendanceDocs.map((doc: any) => `${String(doc.classId)}:${String(doc.sectionId || "")}`));
-    const pendingAttendanceCount = todayTimetable.filter((slot: any) => !markedKeys.has(`${String(slot.classId?._id || slot.classId)}:${String(slot.sectionId?._id || slot.sectionId || "")}`)).length;
+    const pendingAttendanceCount = authorizedTodayTimetable.filter((slot: any) => !markedKeys.has(`${String(slot.classId?._id || slot.classId)}:${String(slot.sectionId?._id || slot.sectionId || "")}`)).length;
     const attendancePending = pendingAttendanceCount > 0;
 
     // Upcoming exams
@@ -139,12 +155,17 @@ export class TeacherService {
       { targetRoles: { $exists: false } }, { targetRoles: { $size: 0 } }, { targetRoles: { $in: ["TEACHER", "TEACHERS_ONLY", "ALL_SCHOOL"] } },
     ] }).sort({ createdAt: -1 }).limit(5);
 
-    // Class teacher assignments
-    const classTeacherAssignments = await ClassTeacherAssignment.find({
-      schoolId,
-      teacherUserId,
-      ...(currentSession ? { academicSessionId: currentSession._id } : {}),
-    }).populate("classId", "name").populate("sectionId", "name").lean();
+    const responsibilityGroups = new Map<string, any>();
+    for (const assignment of assignments as any[]) {
+      const categoryId = String(assignment.classCategoryId?._id || assignment.classId?.classCategoryId?._id || "");
+      const categoryName = assignment.classCategoryId?.name || assignment.classId?.classCategoryId?.name || "Uncategorized";
+      const sessionName = assignment.academicSessionId?.name || currentSession?.name || "Academic session";
+      const groupKey = `${sessionName}:${categoryId || categoryName}`;
+      const group = responsibilityGroups.get(groupKey) || { categoryId: categoryId || null, categoryName, academicSessionName: sessionName, assignments: [] };
+      const row = { classId: String(assignment.classId?._id || assignment.classId), className: assignment.classId?.name || "Class", sectionId: String(assignment.sectionId?._id || assignment.sectionId), sectionName: assignment.sectionId?.name || "Section", subjectId: String(assignment.subjectId?._id || assignment.subjectId), subjectName: assignment.subjectId?.name || "Subject" };
+      if (!group.assignments.some((item: any) => item.classId === row.classId && item.sectionId === row.sectionId && item.subjectId === row.subjectId)) group.assignments.push(row);
+      responsibilityGroups.set(groupKey, group);
+    }
 
     return {
       teacher: {
@@ -156,6 +177,7 @@ export class TeacherService {
         joiningDate: teacher.createdAt ? new Date(teacher.createdAt).toISOString().split("T")[0] : null,
         assignedSubjects: assignedSubjects.map((s: any) => ({ id: s._id, name: s.name, className: s.className || s.classId?.name })),
         teachingAssignments: assignments,
+        teachingResponsibilities: [...responsibilityGroups.values()],
       },
       classTeacherAssignments: classTeacherAssignments.map((cta: any) => ({
         _id: String(cta._id),
@@ -168,14 +190,14 @@ export class TeacherService {
         assignedClassesCount: assignedClassIds.length,
         assignedSubjectsCount: assignedSubjects.length,
         assignedStudentsCount: totalAssignedStudents,
-        todayClassesCount: todayTimetable.length,
+        todayClassesCount: authorizedTodayTimetable.length,
         attendancePending,
         pendingAttendanceCount,
         pendingMarksEntries,
         pendingLeaveRequests: await LeaveRequest.countDocuments({ schoolId, teacherId: teacherUserId, status: "PENDING" }),
       },
       currentSessionName: currentSession?.name || "",
-      todayTimetable,
+      todayTimetable: authorizedTodayTimetable,
       upcomingExams,
       announcements,
     };
@@ -255,12 +277,14 @@ export class TeacherService {
     const session = await AcademicSession.findOne({ schoolId, isCurrent: true }).select("_id");
     const teachingAssignments = await TeachingAssignment.find({ schoolId, teacherUserId, status: "ACTIVE", ...(session ? { academicSessionId: session._id } : {}) });
     const classTeacherAssignments = session && !subjectId ? await ClassTeacherAssignment.find({ schoolId, teacherUserId, academicSessionId: session._id }).select("classId sectionId") : [];
-    const assignedSubjects = await Subject.find({ schoolId, teacherId: teacherUserId });
+    const managed = await this.hasManagedTeachingAssignments(schoolId, teacherUserId);
+    const assignedSubjects = managed ? [] : await Subject.find({ schoolId, teacherId: teacherUserId });
     const assignedClassIds = teachingAssignments.map((a) => a.classId.toString());
     assignedSubjects.forEach((s) => { if (!assignedClassIds.includes(s.classId.toString())) assignedClassIds.push(s.classId.toString()); });
     classTeacherAssignments.forEach((a: any) => { if (!assignedClassIds.includes(a.classId.toString())) assignedClassIds.push(a.classId.toString()); });
 
-    const slots = await TimetableSlot.find({ schoolId, teacherId: teacherUserId, ...(session ? { academicSessionId: session._id } : {}) });
+    let slots = await TimetableSlot.find({ schoolId, teacherId: teacherUserId, ...(session ? { academicSessionId: session._id } : {}) });
+    if (managed) slots = slots.filter((slot: any) => teachingAssignments.some((a: any) => String(a.classId) === String(slot.classId) && String(a.sectionId) === String(slot.sectionId || "") && String(a.subjectId) === String(slot.subjectId)) || classTeacherAssignments.some((a: any) => String(a.classId) === String(slot.classId) && String(a.sectionId) === String(slot.sectionId || ""))) as any;
     slots.forEach((s) => {
       if (!assignedClassIds.includes(s.classId.toString())) assignedClassIds.push(s.classId.toString());
     });
@@ -362,18 +386,21 @@ export class TeacherService {
   static async getTeacherAttendanceReport(schoolId: string, teacherUserId: string, from?: string, to?: string, classId?: string, sectionId?: string) {
     const session = await AcademicSession.findOne({ schoolId, isCurrent: true }).select("_id");
     const assignments = await TeachingAssignment.find({ schoolId, teacherUserId, status: "ACTIVE", ...(session ? { academicSessionId: session._id } : {}) }).select("classId sectionId").lean();
-    const legacySubjects = await Subject.find({ schoolId, teacherId: teacherUserId }).select("classId").lean();
-    const legacySlots = await TimetableSlot.find({ schoolId, teacherId: teacherUserId, ...(session ? { academicSessionId: session._id } : {}) }).select("classId sectionId").lean();
+    const managed = await this.hasManagedTeachingAssignments(schoolId, teacherUserId);
+    const classTeacherAssignments = session ? await ClassTeacherAssignment.find({ schoolId, teacherUserId, academicSessionId: session._id }).select("classId sectionId").lean() : [];
+    const legacySubjects = managed ? [] : await Subject.find({ schoolId, teacherId: teacherUserId }).select("classId").lean();
+    let legacySlots = await TimetableSlot.find({ schoolId, teacherId: teacherUserId, ...(session ? { academicSessionId: session._id } : {}) }).select("classId sectionId subjectId").lean();
+    if (managed) legacySlots = (legacySlots as any[]).filter((slot: any) => assignments.some((a: any) => String(a.classId) === String(slot.classId) && String(a.sectionId) === String(slot.sectionId || "")) || classTeacherAssignments.some((a: any) => String(a.classId) === String(slot.classId) && String(a.sectionId) === String(slot.sectionId || ""))) as any;
     const legacyClassIds = [...new Set([...legacySubjects.map((item: any) => String(item.classId)), ...legacySlots.filter((slot: any) => !slot.sectionId).map((item: any) => String(item.classId))])];
-    const classIds = [...new Set([...assignments.map((item: any) => String(item.classId)), ...legacyClassIds])];
+    const classIds = [...new Set([...assignments.map((item: any) => String(item.classId)), ...classTeacherAssignments.map((item: any) => String(item.classId)), ...legacyClassIds])];
     if (classId && !classIds.includes(classId)) throw { statusCode: 403, message: "You are not assigned to this class." };
-    const sections = assignments.filter((item: any) => !classId || String(item.classId) === classId).map((item: any) => String(item.sectionId));
+    const sections = [...assignments.filter((item: any) => !classId || String(item.classId) === classId).map((item: any) => String(item.sectionId)), ...classTeacherAssignments.filter((item: any) => !classId || String(item.classId) === classId).map((item: any) => String(item.sectionId))];
     if (sectionId && !sections.includes(sectionId) && !legacySlots.some((slot: any) => String(slot.sectionId) === sectionId && String(slot.classId) === classId)) throw { statusCode: 403, message: "You are not assigned to this class section." };
     const query: any = { schoolId, classId: { $in: classId ? [classId] : classIds } };
     if (from || to) query.date = { ...(from ? { $gte: new Date(`${from}T00:00:00`) } : {}), ...(to ? { $lte: new Date(`${to}T23:59:59.999`) } : {}) };
     if (sectionId) query.sectionId = sectionId;
     const docs = await StudentAttendance.find(query).sort({ date: -1 }).lean();
-    const assignedSectionSet = new Set([...assignments.map((item: any) => String(item.sectionId)), ...legacySlots.filter((slot: any) => slot.sectionId).map((item: any) => String(item.sectionId))]);
+    const assignedSectionSet = new Set([...assignments.map((item: any) => String(item.sectionId)), ...classTeacherAssignments.map((item: any) => String(item.sectionId)), ...legacySlots.filter((slot: any) => slot.sectionId).map((item: any) => String(item.sectionId))]);
     const hasLegacyClass = (id: string) => legacyClassIds.includes(id);
     return docs.flatMap((doc: any) => {
       const classKey = String(doc.classId);
@@ -463,7 +490,8 @@ export class TeacherService {
     const currentSession = await AcademicSession.findOne({ schoolId, isCurrent: true }).select("_id");
     if (currentSession && exam.academicSessionId && String(exam.academicSessionId) !== String(currentSession._id)) throw { statusCode: 403, message: "Marks can only be entered for the current academic session." };
     const assignment = await TeachingAssignment.exists({ schoolId, teacherUserId, classId: data.classId, subjectId: data.subjectId, status: "ACTIVE", ...(currentSession ? { academicSessionId: currentSession._id } : {}) });
-    if (!assignment && (!subject.teacherId || subject.teacherId.toString() !== teacherUserId)) throw { statusCode: 403, message: "You are not assigned to this subject and class." };
+    const legacySubjectAccess = !await this.hasManagedTeachingAssignments(schoolId, teacherUserId) && subject.teacherId && subject.teacherId.toString() === teacherUserId;
+    if (!assignment && !legacySubjectAccess) throw { statusCode: 403, message: "You are not assigned to this subject and class." };
     const allowedAssignments = await TeachingAssignment.find({ schoolId, teacherUserId, classId: data.classId, subjectId: data.subjectId, status: "ACTIVE", ...(currentSession ? { academicSessionId: currentSession._id } : {}) }).select("sectionId").lean();
     const studentQuery: any = { schoolId, classId: data.classId, status: "ACTIVE" };
     if (allowedAssignments.length && allowedAssignments.some((item: any) => item.sectionId)) studentQuery.sectionId = { $in: allowedAssignments.map((item: any) => item.sectionId) };
@@ -550,22 +578,24 @@ export class TeacherService {
   static async getTeacherClasses(schoolId: string, teacherUserId: string) {
     const currentSession = await AcademicSession.findOne({ schoolId, isCurrent: true }).select("name");
     const sessionFilter = currentSession ? { academicSessionId: currentSession._id } : {};
+    const managed = await this.hasManagedTeachingAssignments(schoolId, teacherUserId);
 
     const assignments = await TeachingAssignment.find({ schoolId, teacherUserId, status: "ACTIVE", ...sessionFilter })
-      .populate("classId", "name code")
+      .populate("classCategoryId", "name")
+      .populate({ path: "classId", select: "name code classCategoryId", populate: { path: "classCategoryId", select: "name" } })
       .populate("sectionId", "name roomNumber capacity")
       .populate("subjectId", "name code")
       .lean();
 
     const classTeacherAssignments = currentSession
       ? await ClassTeacherAssignment.find({ schoolId, academicSessionId: currentSession._id, teacherUserId })
-          .populate("classId", "name code")
+          .populate({ path: "classId", select: "name code classCategoryId", populate: { path: "classCategoryId", select: "name" } })
           .populate("sectionId", "name roomNumber capacity")
           .lean()
       : [];
 
-    const directSubjects = await Subject.find({ schoolId, teacherId: teacherUserId })
-      .populate("classId", "name code")
+    const directSubjects = managed ? [] : await Subject.find({ schoolId, teacherId: teacherUserId })
+      .populate({ path: "classId", select: "name code classCategoryId", populate: { path: "classCategoryId", select: "name" } })
       .lean();
 
     const classMap = new Map<string, any>();
@@ -578,6 +608,7 @@ export class TeacherService {
         classMap.set(key, {
           classId: item.classId?._id || item.classId,
           className: item.classId?.name || "Class",
+          classCategoryName: item.classCategoryId?.name || item.classId?.classCategoryId?.name || "Uncategorized",
           classCode: item.classId?.code || "",
           sectionId: item.sectionId?._id || item.sectionId,
           sectionName: item.sectionId?.name || "Section",
@@ -603,6 +634,7 @@ export class TeacherService {
         classMap.set(key, {
           classId: item.classId?._id || item.classId,
           className: item.classId?.name || "Class",
+          classCategoryName: item.classId?.classCategoryId?.name || "Uncategorized",
           classCode: item.classId?.code || "",
           sectionId: item.sectionId?._id || item.sectionId,
           sectionName: item.sectionId?.name || "Section",
@@ -632,6 +664,7 @@ export class TeacherService {
             classMap.set(key, {
               classId: (classObj as any)?._id || cid,
               className: (classObj as any)?.name || subject.className || "Class",
+              classCategoryName: (classObj as any)?.classCategoryId?.name || "Uncategorized",
               classCode: (classObj as any)?.code || "",
               sectionId: sec._id,
               sectionName: sec.name || "Section",
@@ -654,6 +687,7 @@ export class TeacherService {
           classMap.set(key, {
             classId: (classObj as any)?._id || cid,
             className: (classObj as any)?.name || subject.className || "Class",
+            classCategoryName: (classObj as any)?.classCategoryId?.name || "Uncategorized",
             classCode: (classObj as any)?.code || "",
             sectionId: undefined,
             sectionName: "All Sections",

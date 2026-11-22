@@ -4,6 +4,7 @@ export const DOCUMENT_TYPES = [
   "student-profile",
   "student-id",
   "report-card",
+  "exam-admit-card",
   "transcript",
   "character",
   "leaving",
@@ -23,6 +24,7 @@ export const DOCUMENT_LABELS: Record<DocumentType, string> = {
   "student-profile": "Student Information Sheet",
   "student-id": "Student ID Card",
   "report-card": "Examination Report Card",
+  "exam-admit-card": "Exam Admit Card",
   transcript: "Academic Transcript",
   character: "Character Certificate",
   leaving: "School Leaving Certificate",
@@ -74,6 +76,10 @@ export type DocumentStyle = {
   footer: string;
   signatureLabels: string[];
   sectionOrder: string[];
+  admitCardTemplate?: "CLASSIC_ACADEMIC" | "MODERN_PROFESSIONAL" | "MINIMAL_COMPACT" | "FORMAL_EXAMINATION";
+  admitCardLayout?: "ONE_PER_PAGE" | "TWO_PER_PAGE" | "COMPACT";
+  examInstructions?: string;
+  showQrCode?: boolean;
 };
 export function defaultDocumentStyle(type: DocumentType): DocumentStyle {
   return {
@@ -129,6 +135,7 @@ export function defaultDocumentStyle(type: DocumentType): DocumentStyle {
                   "Principal / school stamp",
                 ],
     sectionOrder: ["student", "parents", "addresses", "medical"],
+    ...(type === "exam-admit-card" ? { admitCardTemplate: "MODERN_PROFESSIONAL" as const, admitCardLayout: "ONE_PER_PAGE" as const, examInstructions: "Bring this admit card to every examination paper.", showQrCode: false } : {}),
   };
 }
 export const OPTIONAL_STUDENT_FIELDS = [
@@ -154,6 +161,7 @@ export function documentTypesForRole(role: string): readonly DocumentType[] {
       ? ["fee-receipt", "fee-statement"]
       : role === "EXAM_STAFF"
         ? [
+            "exam-admit-card",
             "report-card",
             "transcript",
             "character",

@@ -53,6 +53,14 @@ export default function TeacherDashboardPage() {
   const base = user?.school?.slug ? `/${user.school.slug}/teacher` : "/teacher";
   const classTeacherAssignments = data?.classTeacherAssignments || [];
   const isClassTeacher = classTeacherAssignments.length > 0;
+  const teachingResponsibilities = data?.teacher?.teachingResponsibilities || [];
+  const responsibilityRows = teachingResponsibilities.flatMap((group: any) => group.assignments || []);
+  const responsibilitySummary = {
+    categories: new Set(teachingResponsibilities.map((group: any) => group.categoryName)).size,
+    classes: new Set(responsibilityRows.map((row: any) => row.classId)).size,
+    sections: new Set(responsibilityRows.map((row: any) => row.sectionId)).size,
+    subjects: new Set(responsibilityRows.map((row: any) => row.subjectId)).size,
+  };
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 pb-12">
@@ -148,6 +156,15 @@ export default function TeacherDashboardPage() {
           </div>
         </div>
       )}
+
+      {!loading && <section className="space-y-4 rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-100 pb-4">
+          <div><p className="text-xs font-bold uppercase tracking-wider text-red-700">My Teaching Responsibilities</p><h2 className="mt-1 text-lg font-black text-zinc-950">{data?.teacher?.name || user?.name || "Teacher"}</h2><p className="mt-1 text-xs text-zinc-500">{data?.currentSessionName || "Current academic session"} · assignments grouped by your school categories</p></div>
+          <div className="flex flex-wrap gap-2"><Link href={`${base}/my-classes`} className="rounded-lg border px-3 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-50">My Classes</Link><Link href={`${base}/timetable`} className="rounded-lg bg-zinc-950 px-3 py-2 text-xs font-semibold text-white hover:bg-zinc-800">My Timetable</Link></div>
+        </div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{[["My Categories", responsibilitySummary.categories], ["My Classes", responsibilitySummary.classes], ["My Sections", responsibilitySummary.sections], ["My Subjects", responsibilitySummary.subjects]].map(([label, count]) => <div key={String(label)} className="rounded-xl bg-zinc-50 p-3"><p className="text-[10px] font-bold uppercase tracking-wide text-zinc-500">{label}</p><p className="mt-1 text-xl font-black text-zinc-900">{count}</p></div>)}</div>
+        {teachingResponsibilities.length ? <div className="grid gap-3 md:grid-cols-2">{teachingResponsibilities.map((group: any) => <article key={`${group.academicSessionName}-${group.categoryId || group.categoryName}`} className="rounded-xl border border-zinc-200 p-4"><div className="flex items-center justify-between gap-2"><h3 className="font-bold text-zinc-900">{group.categoryName}</h3><span className="text-[10px] text-zinc-500">{group.academicSessionName}</span></div><ul className="mt-3 space-y-2">{group.assignments.map((row: any) => <li key={`${row.classId}-${row.sectionId}-${row.subjectId}`} className="flex flex-wrap justify-between gap-1 rounded-lg bg-zinc-50 px-3 py-2 text-xs"><span className="font-semibold text-zinc-800">{row.className} · {row.sectionName}</span><span className="text-zinc-600">{row.subjectName}</span></li>)}</ul></article>)}</div> : <p className="rounded-xl border border-dashed border-zinc-300 p-4 text-center text-sm text-zinc-500">No subject teaching assignments are active for this session. Check your class teacher duties or ask your administrator to update your responsibilities.</p>}
+      </section>}
 
       {/* METRICS STAT CARDS */}
       {loading && !data ? (

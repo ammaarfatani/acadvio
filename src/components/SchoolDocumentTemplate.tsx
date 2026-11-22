@@ -244,7 +244,14 @@ export function SchoolDocumentTemplate({
           </p>
         </div>
       </header>
-      {card ? (
+      {type === "exam-admit-card" ? (
+        <section className="mx-auto my-5 w-full max-w-3xl rounded-lg border p-5 text-left" style={{ borderColor: style.color }}>
+          <div className="border-b pb-3 text-center"><p className="text-xs font-bold uppercase tracking-widest" style={{ color: style.color }}>EXAMINATION ADMIT CARD</p><h3 className="mt-1 text-lg font-bold">{data.exam?.title || "Sample examination"}</h3><p className="text-xs text-zinc-500">{data.session || s.academicSessionName || "Academic session"} · {schoolDocumentDate(data.exam?.startDate)} – {schoolDocumentDate(data.exam?.endDate)}</p></div>
+          <div className="grid gap-4 py-4 sm:grid-cols-[1fr_auto]"><dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs"><dt className="text-zinc-500">Student</dt><dd className="font-semibold">{s.name}</dd><dt className="text-zinc-500">Father / Guardian</dt><dd>{s.parentInfo?.fatherName || "Sample Guardian"}</dd><dt className="text-zinc-500">Class / Section</dt><dd>{s.className} · {s.sectionName}</dd><dt className="text-zinc-500">Roll / Admission No.</dt><dd>{s.rollNumber} · {s.admissionNumber}</dd><dt className="text-zinc-500">Reference</dt><dd>{data.referenceNumber || "SAMPLE-001"}</dd></dl>{style.showPhoto && <div className="flex h-24 w-20 items-center justify-center border bg-zinc-50 text-xs text-zinc-400">Photo</div>}</div>
+          <h4 className="border-b pb-2 text-sm font-bold" style={{ color: style.color }}>Examination timetable</h4><div className="overflow-x-auto"><table className="mt-2 w-full text-left text-xs"><thead><tr className="bg-zinc-100">{["Date / Day", "Subject", "Time", "Room"].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{(data.timetable || []).map((paper: any, i: number) => <tr key={i} className="border-b"><td className="p-2">{schoolDocumentDate(paper.date)} · {paper.day}</td><td className="p-2">{paper.subject}</td><td className="p-2">{paper.startTime}–{paper.endTime}</td><td className="p-2">{paper.room || "—"}</td></tr>)}</tbody></table></div>
+          <p className="mt-3 text-xs text-zinc-600">{style.examInstructions || "Bring this admit card to each examination paper."}</p><div className="mt-8 grid grid-cols-2 gap-8 text-center text-xs"><p className="border-t pt-2">Principal</p><p className="border-t pt-2">Controller of Examinations</p></div>
+        </section>
+      ) : card ? (
         <div className="sd-card-body">
           {style.showPhoto &&
             (data.photo ? (

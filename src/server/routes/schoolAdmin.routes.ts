@@ -9,7 +9,7 @@ import { requirePermission } from "../middlewares/rbac.middleware";
 import { requireExactUserType } from "../middlewares/rbac.middleware";
 import { UserType } from "../constants/roles.constant";
 import { validate } from "../middlewares/validate.middleware";
-import { StudentCreateSchema, StudentUpdateSchema, StudentFeeStructureChangeSchema, ClassCategoryCreateSchema, ClassCategoryUpdateSchema, ClassCreateSchema, ClassUpdateSchema, ClassBulkAssignCategorySchema, SectionCreateSchema, SubjectCreateSchema, FeeStructureSchema, FeeBatchSchema, CollectPaymentSchema, ExpenseSchema, ExamScheduleSchema, AnnouncementSchema, AcademicSessionSchema, TimetableSlotSchema, TeacherAdminCreateSchema, TeacherAdminUpdateSchema } from "../validators/domain.validator";
+import { StudentCreateSchema, StudentUpdateSchema, StudentFeeStructureChangeSchema, ClassCategoryCreateSchema, ClassCategoryUpdateSchema, ClassCreateSchema, ClassUpdateSchema, ClassBulkAssignCategorySchema, SectionCreateSchema, SubjectCreateSchema, SubjectTeachingAssignmentSchema, SubjectTeachingAssignmentDeleteSchema, FeeStructureSchema, FeeBatchSchema, CollectPaymentSchema, ExpenseSchema, ExamScheduleSchema, AnnouncementSchema, AcademicSessionSchema, TimetableSlotSchema, TimetableSlotUpdateSchema, TeacherAdminCreateSchema, TeacherAdminUpdateSchema } from "../validators/domain.validator";
 
 import rateLimit from "express-rate-limit";
 import { bulkImportHandlers, previewImportSchema, commitImportSchema } from "../controllers/bulkImport.controller";
@@ -56,6 +56,8 @@ router.put("/academic-sessions/:sessionId",requirePermission("settings.update"),
 router.patch("/academic-sessions/:sessionId/archive",requirePermission("settings.update"),async(req,res,next)=>{try{const sessionId=z.string().regex(/^[a-f0-9]{24}$/i).parse(req.params.sessionId),{archived}=z.object({archived:z.boolean()}).strict().parse(req.body);const session=await AcademicSession.findOne({_id:sessionId,schoolId:req.user!.schoolId});if(!session)throw {statusCode:404,message:"Session not found."};if(archived&&session.isCurrent)throw {statusCode:409,message:"Set another current session before archiving this one."};session.isArchived=archived;await session.save();return sendSuccess(res,session,archived?"Session archived. Records are preserved.":"Session restored.");}catch(e){next(e);}});
 router.get("/timetable", requirePermission("settings.view"), SchoolAdminController.getTimetable);
 router.post("/timetable", requirePermission("settings.update"), validate(TimetableSlotSchema), SchoolAdminController.createTimetableSlot);
+router.patch("/timetable/:slotId", requirePermission("settings.update"), validate(TimetableSlotUpdateSchema), SchoolAdminController.updateTimetableSlot);
+router.delete("/timetable/:slotId", requirePermission("settings.update"), SchoolAdminController.deleteTimetableSlot);
 
 // Students
 router.get("/students", requirePermission("students.view"), SchoolAdminController.getStudents);
@@ -86,6 +88,8 @@ router.put("/class-teacher-assignments", requirePermission("settings.update"), S
 // Subjects
 router.get("/subjects", requirePermission("settings.view"), SchoolAdminController.getSubjects);
 router.post("/subjects", requirePermission("settings.update"), validate(SubjectCreateSchema), SchoolAdminController.createSubject);
+router.put("/subjects/:subjectId/teaching-assignment", requirePermission("settings.update"), validate(SubjectTeachingAssignmentSchema), SchoolAdminController.setSubjectTeachingAssignment);
+router.delete("/subjects/:subjectId/teaching-assignment", requirePermission("settings.update"), validate(SubjectTeachingAssignmentDeleteSchema), SchoolAdminController.removeSubjectTeachingAssignment);
 
 // Attendance is reporting only for School Admins.
 router.get("/attendance/reports", requirePermission("attendance.view"), SchoolAdminController.getAttendanceReports);

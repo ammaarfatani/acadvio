@@ -30,6 +30,22 @@ export default function DocumentTemplateManager() {
     [busy, setBusy] = useState(false),
     [imageBusy, setImageBusy] = useState(false),
     [error, setError] = useState("");
+  const [admitPreview, setAdmitPreview] = useState("");
+  useEffect(() => {
+    if (type !== "exam-admit-card" || !settings) return;
+    let cancelled = false;
+    setAdmitPreview((previous) => { if (previous) URL.revokeObjectURL(previous); return ""; });
+    const timer = window.setTimeout(() => {
+      apiFetch("/exams/admit-cards/template-preview", { method: "POST", body: JSON.stringify({ style }) })
+        .then((response) => {
+          if (cancelled) return;
+          const bytes = Uint8Array.from(atob(response.data.file), (character) => character.charCodeAt(0));
+          const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+          setAdmitPreview((previous) => { if (previous) URL.revokeObjectURL(previous); return url; });
+        }).catch((reason: any) => { if (!cancelled) setError(reason.message || "Unable to preview the admit card."); });
+    }, 350);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [type, style, settings]);
   useEffect(() => {
     let active = true;
     setSettings(null);
@@ -158,7 +174,14 @@ export default function DocumentTemplateManager() {
     staff: { name: "Sample Staff — Preview", userType: "TEACHER" },
     statement:
       "Sample certificate statement. Replace with an authorized statement when generating a real document.",
-    exam: { title: "Sample Mid-Term — Preview" },
+    exam: { title: "Sample Mid-Term — Preview", startDate: "2026-11-02", endDate: "2026-11-10" },
+    session: "2026–2027",
+    referenceNumber: "SAMPLE-ADMIT-001",
+    timetable: [
+      { date: "2026-11-02", day: "Monday", subject: "Mathematics", startTime: "09:00", endTime: "11:00", room: "Hall A" },
+      { date: "2026-11-04", day: "Wednesday", subject: "General Science", startTime: "09:00", endTime: "11:00", room: "Room 5" },
+      { date: "2026-11-06", day: "Friday", subject: "English", startTime: "09:00", endTime: "10:30", room: "Hall A" },
+    ],
     result: {
       _id: "SAMPLE",
       subjectScores: [
@@ -261,11 +284,14 @@ export default function DocumentTemplateManager() {
         {(type !== "report-card" || marksheetFormat === "default") && <div className="flex flex-wrap gap-2">
           <button
             disabled={busy || imageBusy}
-            onClick={() =>
-              void printSchoolDocument(
-                canvas.current?.querySelector(".school-document"),
-              ).catch((e) => setError(e.message))
-            }
+            onClick={() => {
+              if (type === "exam-admit-card") {
+                if (!admitPreview) return setError("The admit card PDF is still rendering.");
+                window.open(admitPreview, "_blank");
+                return;
+              }
+              void printSchoolDocument(canvas.current?.querySelector(".school-document")).catch((e) => setError(e.message));
+            }}
             className="rounded-md border bg-white px-4 py-3 text-sm font-semibold"
           >
             Print / Save preview PDF
@@ -286,6 +312,12 @@ export default function DocumentTemplateManager() {
         </select>
       </label>
       {type === "report-card" && <MarksheetPrintSettingsForm key={user?.branchId} canEdit={!!user?.permissions?.includes("settings.update")} onFormatChange={setMarksheetFormat} />}
+      {type === "exam-admit-card" && <section className="grid gap-4 rounded-lg border bg-white p-4"><div><h2 className="font-semibold">Admit card designs</h2><p className="mt-1 text-xs text-zinc-500">Each design uses this school&apos;s saved logo, signatures and branding.</p></div><div className="grid gap-2 sm:grid-cols-2">{[
+        { id: "CLASSIC_ACADEMIC", name: "Classic Academic", family: "classic", color: "#1f2937", font: "serif", layout: "ONE_PER_PAGE" },
+        { id: "MODERN_PROFESSIONAL", name: "Modern Professional", family: "modern", color: "#b20913", font: "sans", layout: "ONE_PER_PAGE" },
+        { id: "MINIMAL_COMPACT", name: "Minimal Compact", family: "modern", color: "#334155", font: "sans", layout: "COMPACT" },
+        { id: "FORMAL_EXAMINATION", name: "Formal Examination", family: "institutional", color: "#7f1d1d", font: "serif", layout: "TWO_PER_PAGE" },
+      ].map((preset) => <button key={preset.id} type="button" aria-pressed={style.admitCardTemplate === preset.id} onClick={() => setStyle({ ...style, admitCardTemplate: preset.id as any, family: preset.family as any, color: preset.color, font: preset.font as any, admitCardLayout: preset.layout as any })} className={`rounded-lg border p-3 text-left ${style.admitCardTemplate === preset.id ? "border-red-500 bg-red-50" : "bg-white"}`}><span className="font-semibold">{preset.name}</span><span className="mt-1 block text-xs text-zinc-500">{preset.layout === "TWO_PER_PAGE" ? "Two cards per A4 page" : preset.layout === "COMPACT" ? "Compact print format" : "One card per A4 page"}</span></button>)}</div><label className="grid max-w-md gap-1 text-sm font-medium">Cards per print page<select value={style.admitCardLayout || "ONE_PER_PAGE"} onChange={(e) => setStyle({ ...style, admitCardLayout: e.target.value as any })} className="rounded border p-2"><option value="ONE_PER_PAGE">One admit card per A4 page</option><option value="TWO_PER_PAGE">Two admit cards per A4 page</option><option value="COMPACT">Compact admit card</option></select></label><label className="grid gap-1 text-sm font-medium">Examination instructions<textarea value={style.examInstructions || ""} onChange={(e) => setStyle({ ...style, examInstructions: e.target.value })} maxLength={500} className="rounded border p-2" rows={3} /></label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={style.showPhoto} onChange={(e) => setStyle({ ...style, showPhoto: e.target.checked })} />Show student photograph when available</label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={style.showSignatures} onChange={(e) => setStyle({ ...style, showSignatures: e.target.checked })} />Show configured signatures and stamp</label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={style.showQrCode || false} onChange={(e) => setStyle({ ...style, showQrCode: e.target.checked })} />Enable verification QR (does not expose student details)</label></section>}
       {(type !== "report-card" || marksheetFormat === "default") && <>
       {notice && (
         <p
@@ -550,7 +582,7 @@ export default function DocumentTemplateManager() {
             className="overflow-auto rounded-lg border bg-zinc-200 p-5"
           >
             <div className="mx-auto w-fit">
-              <SchoolDocumentTemplate data={sample} preview />
+              {type === "exam-admit-card" ? (admitPreview ? <iframe title="Admit card PDF preview" src={admitPreview} className="h-[840px] w-[595px] max-w-full bg-white" /> : <p role="status" className="p-8">Rendering admit card preview…</p>) : <SchoolDocumentTemplate data={sample} preview />}
             </div>
           </div>
           <section className="space-y-4 rounded-lg border bg-white p-5">

@@ -9,6 +9,10 @@ import { readMarksheetPrintSettings } from "../services/marksheetPrintSettings.s
 import { preprintedMarksheetPdf } from "../services/preprintedMarksheetPdf.service";
 import { AssessmentPolicy } from "../models/assessmentPolicy.model";
 import { ExamSchedule } from "../models/exam.model";
+import { admitCardDashboard, admitCardJob, enqueueAdmitCardGeneration, getAdminAdmitCardPdf, publishAdmitCards, regenerateAdmitCards, verifyPublicAdmitCard } from "../services/examAdmitCard.service";
+import { examAdmitCardsPdf } from "../services/examAdmitCardPdf.service";
+import { examTimetableReport, examTimetableReportPdf } from "../services/examTimetableReport.service";
+import { SchoolService } from "../services/school.service";
 import { AcademicSession } from "../models/academicSession.model";
 import { ClassModel, SectionModel } from "../models/classSection.model";
 import { Student } from "../models/student.model";
@@ -23,6 +27,8 @@ import { z } from "zod";
 import {
   examTimetable,
   saveExamTimetable,
+  saveExamTimetableBatch,
+  examTimetableReadiness,
 } from "../services/examTimetable.service";
 import { sendSuccess } from "../utils/response.util";
 import { Router } from "express";
@@ -46,6 +52,7 @@ import {
 
 const router = Router();
 router.get("/certificates/verify/:token",rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false}),async(req,res,next)=>{try{const token=z.string().regex(/^[a-f0-9]{64}$/).parse(req.params.token);const r:any=await CertificateRecord.findOne({verificationId:token}).select("certificateNumber type status issueDate").lean();res.set("Cache-Control","no-store");if(!r)return res.status(404).json({success:false,message:"Certificate verification not found."});return sendSuccess(res,{certificateNumber:r.certificateNumber,type:r.type,status:r.status||"ISSUED",issueDate:r.issueDate});}catch(e){next(e)}});
+router.get("/admit-cards/verify/:token",rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false}),async(req,res,next)=>{try{const token=z.string().regex(/^[a-f0-9]{64}$/).parse(req.params.token);res.set("Cache-Control","no-store");return sendSuccess(res,await verifyPublicAdmitCard(token));}catch(e){next(e)}});
 
 // Protect all exam routes with authentication and strict tenant enforcement
 router.use(authenticate, enforceSchoolTenant);
@@ -291,6 +298,13 @@ router.post(
 
 const objectId = z.string().regex(/^[a-f0-9]{24}$/i),
   clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const timetableReportQuery = z.object({ examId: objectId, classId: objectId.optional(), sectionId: objectId.optional(), subjectId: objectId.optional(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).strict();
+router.get("/timetable/report", requireUserType(...allowedRoles), requirePermission("exams.view"), async (req, res, next) => {
+  try { const filters = timetableReportQuery.parse(req.query); return sendSuccess(res, await examTimetableReport(req.user!.schoolId!, filters)); } catch (error) { next(error); }
+});
+router.get("/timetable/report/pdf", requireUserType(...allowedRoles), requirePermission("exams.view"), async (req, res, next) => {
+  try { const filters = timetableReportQuery.parse(req.query); const result = await examTimetableReportPdf(req.user!.schoolId!, filters); return sendSuccess(res, { file: result.file.toString("base64"), filename: result.filename }); } catch (error) { next(error); }
+});
 router.get(
   "/timetable",
   requireUserType(...allowedRoles),
@@ -343,6 +357,62 @@ router.post(
     }
   },
 );
+const admitCardIds = z.array(objectId).min(1).max(1000);
+router.post("/admit-cards/template-preview",requireUserType(UserType.SCHOOL_ADMIN,UserType.EXAM_STAFF),requirePermission("settings.view"),async(req,res,next)=>{
+ try{
+  const style=z.object({family:z.enum(["modern","classic","institutional"]),color:z.string().regex(/^#[a-f0-9]{6}$/i),font:z.enum(["sans","serif"]),admitCardLayout:z.enum(["ONE_PER_PAGE","TWO_PER_PAGE","COMPACT"]).optional(),examInstructions:z.string().max(500).optional(),showQrCode:z.boolean().optional(),showPhoto:z.boolean().optional(),showSignatures:z.boolean().optional(),margin:z.number().min(8).max(24).optional(),spacing:z.enum(["compact","comfortable"]).optional(),photoWidth:z.number().optional(),photoHeight:z.number().optional(),signatureWidth:z.number().optional(),signatureHeight:z.number().optional(),stampSize:z.number().optional(),pageSize:z.enum(["A4","A5","Letter"]).optional(),orientation:z.enum(["portrait","landscape"]).optional(),admitCardTemplate:z.string().optional()}).passthrough().parse(req.body?.style);
+  const school=await SchoolService.getSchoolProfile(req.user!.schoolId!);
+  const snapshot={school:{name:school.name,address:school.address,phone:school.phone,email:school.email,logoUrl:school.logoUrl,...school.documentSettings?.branding},student:{name:"Sample Student",fatherName:"Sample Guardian",className:"Class 8",sectionName:"A",rollNumber:"008",admissionNumber:"SAMPLE-008"},exam:{name:"Sample Examination",center:"Main Campus"},session:"Sample Session",timetable:[{date:"2026-12-01",day:"Tuesday",subject:"Mathematics",startTime:"09:00",endTime:"12:00",duration:"3 hours",room:"A1"}],template:style,instructions:style.examInstructions};
+  const file=await examAdmitCardsPdf([{referenceNumber:"SAMPLE-008",snapshot}]);
+  return sendSuccess(res,{file:file.toString("base64"),filename:"admit-card-template-preview.pdf"});
+ }catch(error){next(error);}
+});
+router.post("/timetable/batch",requireUserType(UserType.EXAM_STAFF,UserType.SCHOOL_ADMIN,UserType.SUPER_ADMIN),requirePermission("exams.manage"),async(req,res,next)=>{
+ try{
+  const paper=z.object({subjectId:objectId,date,startTime:clock,endTime:clock,room:z.string().trim().max(80).optional(),supervisorId:objectId.optional()}).strict();
+  const input=z.object({examId:objectId,classId:objectId,sectionIds:z.array(objectId).min(1).max(100),papers:z.array(paper).min(1).max(100),replaceExisting:z.boolean().optional()}).strict().parse(req.body);
+  return sendSuccess(res,await saveExamTimetableBatch(req.user!.schoolId!,input),"Examination papers saved.");
+ }catch(error){next(error);}
+});
+router.post("/schedules/:examId/finalize", requireUserType(UserType.EXAM_STAFF, UserType.SCHOOL_ADMIN, UserType.SUPER_ADMIN), requirePermission("exams.manage"), async (req, res, next) => {
+  try { const params = z.object({ examId: objectId }).parse(req.params); return sendSuccess(res, await ExamService.finalizeExamSchedule(req.user!.schoolId!, params.examId, req.user!.email), "Examination schedule finalized."); }
+  catch (error) { next(error); }
+});
+router.get("/schedules/:examId/readiness",requireUserType(...allowedRoles),requirePermission("exams.view"),async(req,res,next)=>{
+ try{const examId=objectId.parse(req.params.examId);return sendSuccess(res,await examTimetableReadiness(req.user!.schoolId!,examId));}catch(error){next(error);}
+});
+router.get("/admit-cards/:examId", requireUserType(...allowedRoles), requirePermission("exams.view"), async (req, res, next) => {
+  try {
+    const params = z.object({ examId: objectId }).parse(req.params);
+      const query = z.object({ classId: objectId.optional(), sectionId: objectId.optional(), search: z.string().max(100).optional(), status: z.enum(["DRAFT", "PUBLISHED", "INELIGIBLE"]).optional(), page: z.coerce.number().int().min(1).optional(), pageSize: z.coerce.number().int().min(1).max(200).optional() }).parse(req.query);
+    return sendSuccess(res, await admitCardDashboard(req.user!.schoolId!, params.examId, query));
+  } catch (error) { next(error); }
+});
+router.get("/admit-cards/:examId/job", requireUserType(...allowedRoles), requirePermission("exams.view"), async (req, res, next) => {
+  try { const params = z.object({ examId: objectId }).parse(req.params); const job = await admitCardJob(req.user!.schoolId!, params.examId); return sendSuccess(res, job); }
+  catch (error) { next(error); }
+});
+router.post("/admit-cards/:examId/generate", requireUserType(UserType.EXAM_STAFF, UserType.SCHOOL_ADMIN, UserType.SUPER_ADMIN), requirePermission("exams.manage"), async (req, res, next) => {
+  try { const params = z.object({ examId: objectId }).parse(req.params); const job = await enqueueAdmitCardGeneration(req.user!.schoolId!, params.examId); return sendSuccess(res, job, "Admit card generation queued.", 202); }
+  catch (error) { next(error); }
+});
+router.post("/admit-cards/:examId/publish", requireUserType(UserType.EXAM_STAFF, UserType.SCHOOL_ADMIN, UserType.SUPER_ADMIN), requirePermission("results.publish"), async (req, res, next) => {
+  try { const params = z.object({ examId: objectId }).parse(req.params); const body = z.object({ cardIds: admitCardIds }).strict().parse(req.body); return sendSuccess(res, await publishAdmitCards(req.user!.schoolId!, params.examId, body.cardIds, req.user!.userId)); }
+  catch (error) { next(error); }
+});
+router.post("/admit-cards/:examId/regenerate", requireUserType(UserType.EXAM_STAFF, UserType.SCHOOL_ADMIN, UserType.SUPER_ADMIN), requirePermission("exams.manage"), async (req, res, next) => {
+  try { const params = z.object({ examId: objectId }).parse(req.params); const body = z.object({ cardIds: admitCardIds }).strict().parse(req.body); return sendSuccess(res, await regenerateAdmitCards(req.user!.schoolId!, params.examId, body.cardIds, req.user!.userId), "Selected cards regenerated as drafts."); }
+  catch (error) { next(error); }
+});
+router.get("/admit-cards/:examId/pdf", requireUserType(...allowedRoles), requirePermission("exams.view"), async (req, res, next) => {
+  try {
+    const params = z.object({ examId: objectId }).parse(req.params);
+    const query = z.object({ cardIds: z.string().max(25000).optional(), classId: objectId.optional(), sectionId: objectId.optional(), print: z.enum(["1"]).optional() }).parse(req.query);
+    const cardIds = query.cardIds ? admitCardIds.parse(query.cardIds.split(",")) : undefined;
+    const result = await getAdminAdmitCardPdf(req.user!.schoolId!, params.examId, { cardIds, classId: query.classId, sectionId: query.sectionId });
+    return sendSuccess(res, { file: result.file.toString("base64"), filename: result.filename });
+  } catch (error) { next(error); }
+});
 const sheetQuery = z
   .object({
     academicSessionId: objectId.optional(),

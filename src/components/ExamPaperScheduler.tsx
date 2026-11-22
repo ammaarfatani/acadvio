@@ -1,0 +1,54 @@
+"use client";
+import { useEffect, useMemo, useState } from "react";
+import { apiFetch } from "@/lib/api";
+
+type Paper = { subjectId: string; subject: string; date: string; startTime: string; endTime: string; room: string; supervisorId: string; existing: boolean };
+export default function ExamPaperScheduler({ exam, classes, rows, teachers, onSaved }: { exam: any; classes: any[]; rows: any[]; teachers: any[]; onSaved: () => Promise<void> }) {
+  const [classId, setClassId] = useState(String(exam.classes?.[0] || ""));
+  const [sectionId, setSectionId] = useState("");
+  const [sections, setSections] = useState<any[]>([]);
+  const [subjects, setSubjects] = useState<any[]>([]);
+  const [papers, setPapers] = useState<Paper[]>([]);
+  const [targetIds, setTargetIds] = useState<string[]>([]);
+  const [bulkStart, setBulkStart] = useState("09:00"), [bulkEnd, setBulkEnd] = useState("12:00");
+  const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState(""), [dirty, setDirty] = useState(false);
+  const includedClasses = useMemo(() => classes.filter((c) => exam.classes?.some((id: string) => id === c._id || id === c.name)), [classes, exam]);
+  useEffect(() => { if (!includedClasses.some((c) => c._id === classId)) setClassId(includedClasses[0]?._id || ""); }, [includedClasses, classId]);
+  useEffect(() => {
+    let active = true; setSectionId(""); setSections([]); setSubjects([]);
+    if (classId) Promise.all([apiFetch(`/exams/sections?classId=${classId}`), apiFetch(`/exams/subjects?classId=${classId}`)]).then(([s, u]) => {
+      if (active) { const scoped = (s.data || []).filter((section: any) => !exam.sections?.length || exam.sections.includes(section._id)); setSections(scoped); setSubjects(u.data || []); setSectionId(scoped[0]?._id || ""); }
+    }).catch((reason: any) => { if (active) setError(reason.message); });
+    return () => { active = false; };
+  }, [classId, exam]);
+  useEffect(() => {
+    const saved = rows.filter((row) => String(row.examId?._id || row.examId) === String(exam._id) && String(row.sectionId?._id || row.sectionId) === sectionId);
+    setPapers(subjects.map((subject) => { const existing = saved.find((row) => String(row.subjectId?._id || row.subjectId) === subject._id); return { subjectId: subject._id, subject: subject.name, date: existing?.date || "", startTime: existing?.startTime || "09:00", endTime: existing?.endTime || "12:00", room: existing?.room || "", supervisorId: String(existing?.supervisorId?._id || existing?.supervisorId || ""), existing: !!existing }; }));
+    setDirty(false); setTargetIds([]);
+  }, [sectionId, subjects, rows, exam._id]);
+  function update(index: number, change: Partial<Paper>) { setPapers((current) => current.map((paper, position) => position === index ? { ...paper, ...change } : paper)); setDirty(true); }
+  function switchClass(value: string) { if (dirty && !window.confirm("Discard unsaved paper changes?")) return; setClassId(value); }
+  function switchSection(value: string) { if (dirty && !window.confirm("Discard unsaved paper changes?")) return; setSectionId(value); }
+  async function save() {
+    setError(""); setNotice("");
+    const complete = papers.filter((paper) => paper.date);
+    if (!complete.length) return setError("Enter a paper date for at least one subject.");
+    if (complete.some((paper) => paper.date < String(exam.startDate).slice(0, 10) || paper.date > String(exam.endDate).slice(0, 10) || paper.endTime <= paper.startTime)) return setError("Dates must be within the examination period, and each end time must follow its start time.");
+    const sectionIds = [sectionId, ...targetIds];
+    const replaceExisting = complete.some((paper) => paper.existing) || targetIds.length > 0;
+    if (replaceExisting && !window.confirm("Save these papers to the selected sections? Existing matching papers will be replaced.")) return;
+    setBusy(true);
+    try {
+      const response = await apiFetch("/exams/timetable/batch", { method: "POST", body: JSON.stringify({ examId: exam._id, classId, sectionIds, papers: complete.map(({ subjectId, date, startTime, endTime, room, supervisorId }) => ({ subjectId, date, startTime, endTime, ...(room ? { room } : {}), ...(supervisorId ? { supervisorId } : {}) })), replaceExisting }) });
+      setNotice(`${response.data.saved} paper schedules saved.`); setDirty(false); await onSaved();
+    } catch (reason: any) { setError(reason.message || "Unable to save papers."); } finally { setBusy(false); }
+  }
+  return <section className="space-y-4 rounded-xl border bg-white p-4"><header><h2 className="text-lg font-bold">Schedule Papers · {exam.title}</h2><p className="text-sm text-zinc-500">Choose a class and section, enter dates for all subjects, then save together.</p></header>
+    {error && <p role="alert" className="rounded bg-red-50 p-3 text-sm text-red-700">{error}</p>}{notice && <p role="status" className="rounded bg-emerald-50 p-3 text-sm text-emerald-700">{notice}</p>}
+    <div className="grid gap-3 sm:grid-cols-2"><label className="grid gap-1 text-sm font-semibold">Class<select className="rounded border p-2" value={classId} onChange={(event) => switchClass(event.target.value)}>{includedClasses.map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}</select></label><label className="grid gap-1 text-sm font-semibold">Section<select className="rounded border p-2" value={sectionId} onChange={(event) => switchSection(event.target.value)}>{sections.map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}</select></label></div>
+    <div className="flex flex-wrap items-end gap-2"><label className="grid gap-1 text-xs">Start time<input type="time" className="rounded border p-2" value={bulkStart} onChange={(event) => setBulkStart(event.target.value)} /></label><label className="grid gap-1 text-xs">End time<input type="time" className="rounded border p-2" value={bulkEnd} onChange={(event) => setBulkEnd(event.target.value)} /></label><button type="button" className="rounded border px-3 py-2 text-sm" onClick={() => { setPapers((current) => current.map((paper) => ({ ...paper, startTime: bulkStart, endTime: bulkEnd }))); setDirty(true); }}>Apply times to all</button><button type="button" className="rounded border px-3 py-2 text-sm" onClick={() => { if (dirty && !window.confirm("Discard unsaved changes?")) return; const currentSection = sectionId; setSectionId(""); setTimeout(() => setSectionId(currentSection), 0); }}>Reset unsaved</button></div>
+    {!subjects.length && <p className="rounded border border-dashed p-5 text-sm text-zinc-500">No subjects are configured for this class. Add class subjects before scheduling papers.</p>}
+    <div className="overflow-x-auto"><table className="w-full min-w-[850px] text-left text-sm"><thead className="bg-zinc-50"><tr>{["Subject", "Paper date", "Start", "End", "Room", "Supervisor", "Actions"].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{papers.map((paper, index) => <tr key={paper.subjectId} className="border-t"><td className="p-2 font-semibold">{paper.subject}{paper.existing && <span className="ml-2 text-xs text-emerald-700">Saved</span>}</td><td className="p-2"><input aria-label={`${paper.subject} date`} type="date" min={String(exam.startDate).slice(0, 10)} max={String(exam.endDate).slice(0, 10)} value={paper.date} onChange={(event) => update(index, { date: event.target.value })} className="rounded border p-1" /></td><td className="p-2"><input aria-label={`${paper.subject} start`} type="time" value={paper.startTime} onChange={(event) => update(index, { startTime: event.target.value })} className="rounded border p-1" /></td><td className="p-2"><input aria-label={`${paper.subject} end`} type="time" value={paper.endTime} onChange={(event) => update(index, { endTime: event.target.value })} className="rounded border p-1" /></td><td className="p-2"><input aria-label={`${paper.subject} room`} value={paper.room} onChange={(event) => update(index, { room: event.target.value })} className="w-24 rounded border p-1" /></td><td className="p-2"><select aria-label={`${paper.subject} supervisor`} value={paper.supervisorId} onChange={(event) => update(index, { supervisorId: event.target.value })} className="rounded border p-1"><option value="">None</option>{teachers.map((teacher) => <option key={teacher._id} value={teacher._id}>{teacher.name}</option>)}</select></td><td className="p-2"><button type="button" onClick={() => update(index, { date: "", room: "", supervisorId: "" })} className="text-red-700">Clear</button>{index > 0 && <button type="button" onClick={() => update(index, { date: papers[index - 1].date, startTime: papers[index - 1].startTime, endTime: papers[index - 1].endTime })} className="ml-2 text-zinc-700">Copy previous</button>}</td></tr>)}</tbody></table></div>
+    <div className="flex flex-wrap items-center gap-3"><label className="text-sm font-semibold">Copy schedule to:</label>{sections.filter((section) => section._id !== sectionId).map((section) => <label key={section._id} className="flex items-center gap-1 text-sm"><input type="checkbox" checked={targetIds.includes(section._id)} onChange={(event) => setTargetIds((current) => event.target.checked ? [...current, section._id] : current.filter((id) => id !== section._id))} />{section.name}</label>)}</div><button type="button" disabled={busy || !sectionId || !papers.length || exam.status !== "DRAFT"} onClick={() => void save()} className="rounded-lg bg-red-700 px-4 py-2 font-semibold text-white disabled:opacity-50">{busy ? "Saving…" : "Save All Papers"}</button>{exam.status !== "DRAFT" && <p className="text-sm text-amber-700">Bulk editing is available while the examination is a draft.</p>}</section>;
+}
+

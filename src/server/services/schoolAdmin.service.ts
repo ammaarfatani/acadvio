@@ -597,7 +597,21 @@ export class SchoolAdminService {
   static async getSubjects(schoolId: string, classId?: string) {
     const query: any = { schoolId };
     if (classId) query.classId = classId;
-    return Subject.find(query).sort({ name: 1 });
+    const subjects: any[] = await Subject.find(query).sort({ name: 1 }).lean();
+    if (!subjects.length) return subjects;
+    const assignments: any[] = await TeachingAssignment.find({ schoolId, subjectId: { $in: subjects.map(subject => subject._id) }, status: "ACTIVE" })
+      .populate("academicSessionId", "name isCurrent")
+      .populate("classId", "name")
+      .populate("sectionId", "name roomNumber")
+      .populate("teacherUserId", "name status")
+      .sort({ assignedAt: -1 })
+      .lean();
+    const bySubject = new Map<string, any[]>();
+    for (const assignment of assignments) {
+      const key = String(assignment.subjectId);
+      bySubject.set(key, [...(bySubject.get(key) || []), assignment]);
+    }
+    return subjects.map(subject => ({ ...subject, teachingAssignments: bySubject.get(String(subject._id)) || [] }));
   }
 
   static async getSchoolTeachers(schoolId: string) {
@@ -605,8 +619,8 @@ export class SchoolAdminService {
     const ids = users.map((teacher: any) => teacher._id);
     const [profiles, assignments, classAssignments,employment] = await Promise.all([
       TeacherProfile.find({ schoolId, userId: { $in: ids } }).lean(),
-      TeachingAssignment.find({ schoolId, teacherUserId: { $in: ids } }).populate("academicSessionId", "name").populate("classId", "name").populate("sectionId", "name").populate("subjectId", "name code").sort({ assignedAt: -1 }).lean(),
-      ClassTeacherAssignment.find({schoolId,teacherUserId:{$in:ids}}).populate("academicSessionId","name").populate("classId","name").populate("sectionId","name").lean(),
+      TeachingAssignment.find({ schoolId, teacherUserId: { $in: ids } }).populate("academicSessionId", "name isArchived").populate("classCategoryId", "name").populate("classId", "name classCategoryId").populate("sectionId", "name").populate("subjectId", "name code").sort({ assignedAt: -1 }).lean(),
+      ClassTeacherAssignment.find({schoolId,teacherUserId:{$in:ids}}).populate("academicSessionId","name isArchived").populate("classId","name classCategoryId").populate("sectionId","name").lean(),
       StaffEmployment.find({schoolId,userId:{$in:ids}}).select("userId department phone employeeId joiningDate designation status").lean(),
     ]);
     const profilesByUser = new Map(profiles.map((item: any) => [String(item.userId), item]));
@@ -615,19 +629,63 @@ export class SchoolAdminService {
     return users.map((teacher: any) => ({ ...teacher, profile: profilesByUser.get(String(teacher._id)) || null, employment:employment.find((e:any)=>String(e.userId)===String(teacher._id)), classAssignments: classAssignments.filter((a:any)=>String(a.teacherUserId)===String(teacher._id)), assignments: assignmentsByUser.get(String(teacher._id)) || [] }));
   }
 
-  private static async validateTeachingAssignments(schoolId: string, assignments: any[]) {
+  private static async validateTeachingAssignments(schoolId: string, assignments: any[], teacherUserId?: string) {
     const keys = new Set<string>();
     for (const assignment of assignments) {
       const key = [assignment.academicSessionId, assignment.classId, assignment.sectionId, assignment.subjectId].join(":");
       if (keys.has(key)) throw { statusCode: 400, message: "The same teaching assignment was added more than once." };
       keys.add(key);
-      const [session, section, subject] = await Promise.all([
-        AcademicSession.findOne({ _id: assignment.academicSessionId, schoolId }).select("_id"),
-        SectionModel.findOne({ _id: assignment.sectionId, classId: assignment.classId, schoolId }).select("_id"),
-        Subject.findOne({ _id: assignment.subjectId, classId: assignment.classId, schoolId }).select("_id"),
+      const [session, classRecord, section, subject] = await Promise.all([
+        AcademicSession.findOne({ _id: assignment.academicSessionId, schoolId, isArchived: { $ne: true } }).select("_id"),
+        ClassModel.findOne({ _id: assignment.classId, schoolId }).select("_id name classCategoryId"),
+        SectionModel.findOne({ _id: assignment.sectionId, classId: assignment.classId, schoolId }).select("_id name"),
+        Subject.findOne({ _id: assignment.subjectId, classId: assignment.classId, schoolId }).select("_id name"),
       ]);
-      if (!session || !section || !subject) throw { statusCode: 400, message: "Each assignment must use this school’s session, a section under its selected class, and a subject assigned to that class." };
+      const categoryMatches = !assignment.classCategoryId || classRecord && String(classRecord.classCategoryId || "") === String(assignment.classCategoryId);
+      if (!session || !classRecord || !categoryMatches || !section || !subject) throw { statusCode: 400, message: "Each assignment must use this school’s session and a valid category, class, section, and subject mapping." };
+      const existing: any = await TeachingAssignment.findOne({ schoolId, academicSessionId: assignment.academicSessionId, classId: assignment.classId, sectionId: assignment.sectionId, subjectId: assignment.subjectId, status: "ACTIVE" }).populate("teacherUserId", "name").lean();
+      if (existing && String(existing.teacherUserId?._id || existing.teacherUserId) !== String(teacherUserId || "")) {
+        const currentTeacher = existing.teacherUserId?.name || "another teacher";
+        throw { statusCode: 409, message: `${subject.name || "This subject"} is already assigned to ${currentTeacher} for Class ${classRecord.name} · ${section.name}. Keep the existing teacher or replace the assignment from Subjects.` };
+      }
     }
+  }
+
+  static async setSubjectTeachingAssignment(schoolId: string, subjectId: string, input: { academicSessionId: string; sectionId: string; teacherId: string; replaceTeacher?: boolean }) {
+    const subject: any = await Subject.findOne({ _id: subjectId, schoolId }).select("_id name classId").lean();
+    if (!subject) throw { statusCode: 404, message: "Subject not found in this school." };
+    const [session, classRecord, section, teacher] = await Promise.all([
+      AcademicSession.findOne({ _id: input.academicSessionId, schoolId, isArchived: { $ne: true } }).select("_id"),
+      ClassModel.findOne({ _id: subject.classId, schoolId }).select("_id name classCategoryId"),
+      SectionModel.findOne({ _id: input.sectionId, classId: subject.classId, schoolId }).select("_id name"),
+      User.findOne({ _id: input.teacherId, schoolId, userType: UserType.TEACHER, status: "ACTIVE" }).select("_id name"),
+    ]);
+    if (!session || !classRecord || !section || !teacher) throw { statusCode: 400, message: "Select an active school session, a section belonging to this subject’s class, and an active teacher from this school." };
+    const filter = { schoolId, academicSessionId: session._id, classId: classRecord._id, sectionId: section._id, subjectId: subject._id, status: "ACTIVE" };
+    const current: any = await TeachingAssignment.findOne(filter).populate("teacherUserId", "name").lean();
+    if (current && String(current.teacherUserId?._id || current.teacherUserId) !== String(teacher._id) && !input.replaceTeacher) {
+      throw { statusCode: 409, message: `${subject.name} is already assigned to ${current.teacherUserId?.name || "another teacher"} for Class ${classRecord.name} · ${section.name}. Confirm replacement to continue.` };
+    }
+    try {
+      const assignment = await TeachingAssignment.findOneAndUpdate(
+        filter,
+        { $set: { teacherUserId: teacher._id, classCategoryId: classRecord.classCategoryId, assignedAt: new Date(), endedAt: undefined }, $setOnInsert: { schoolId, academicSessionId: session._id, classId: classRecord._id, sectionId: section._id, subjectId: subject._id, status: "ACTIVE" } },
+        { upsert: true, new: true, setDefaultsOnInsert: true },
+      );
+      return assignment;
+    } catch (error: any) {
+      if (error?.code === 11000) throw { statusCode: 409, message: "This subject, class, section, and session already has an assigned teacher. Refresh the page and review the current assignment." };
+      throw error;
+    }
+  }
+
+  static async removeSubjectTeachingAssignment(schoolId: string, subjectId: string, input: { academicSessionId: string; sectionId: string }) {
+    const subject: any = await Subject.findOne({ _id: subjectId, schoolId }).select("_id classId").lean();
+    if (!subject) throw { statusCode: 404, message: "Subject not found in this school." };
+    const section = await SectionModel.findOne({ _id: input.sectionId, classId: subject.classId, schoolId }).select("_id");
+    const session = await AcademicSession.findOne({ _id: input.academicSessionId, schoolId }).select("_id");
+    if (!section || !session) throw { statusCode: 400, message: "Select a valid section and academic session for this subject." };
+    return TeachingAssignment.updateMany({ schoolId, subjectId: subject._id, classId: subject.classId, sectionId: section._id, academicSessionId: session._id, status: "ACTIVE" }, { $set: { status: "ENDED", endedAt: new Date() } });
   }
 
   private static async validateClassAssignments(schoolId:string, rows:any[], teacherId?:string) {
@@ -650,7 +708,7 @@ export class SchoolAdminService {
     const teacher = await UserService.createStaffUser(schoolId, { ...data, userType: UserType.TEACHER });
     try {
       if(data.classAssignments)await this.saveClassAssignments(schoolId,String(teacher.id),data.name,data.classAssignments);
-      await TeacherProfile.create({ schoolId, userId: teacher.id, qualification: data.qualification, employeeId: teacher.employeeId, phone: data.phone });
+      await TeacherProfile.create({ schoolId, userId: teacher.id, qualification: data.qualification, employeeId: teacher.employeeId, phone: data.phone, teachingAssignmentsManaged: true });
       if (data.assignments?.length) await TeachingAssignment.insertMany(data.assignments.map((item: any) => ({ ...item, schoolId, teacherUserId: teacher.id, status: "ACTIVE" })));
       if (data.assignments?.length) await TeacherNotification.insertMany(await Promise.all(data.assignments.map(async (item: any) => {
         const [classRecord, section, subject] = await Promise.all([ClassModel.findOne({ _id: item.classId, schoolId }).select("name"), SectionModel.findOne({ _id: item.sectionId, schoolId }).select("name"), Subject.findOne({ _id: item.subjectId, schoolId }).select("name")]);
@@ -667,17 +725,19 @@ export class SchoolAdminService {
     const teacher = await User.findOne({ _id: teacherId, schoolId, userType: UserType.TEACHER });
     if (!teacher) throw { statusCode: 404, message: "Teacher not found in this school." };
     if(data.classAssignments)await this.validateClassAssignments(schoolId,data.classAssignments,teacherId);
-    if (data.assignments) await this.validateTeachingAssignments(schoolId, data.assignments);
-    const oldAssignments = data.assignments ? await TeachingAssignment.find({ schoolId, teacherUserId: teacherId, status: "ACTIVE" }).lean() : [];
+    if (data.assignments) await this.validateTeachingAssignments(schoolId, data.assignments, teacherId);
+    const editableSessionIds = data.assignments ? await AcademicSession.find({ schoolId, isArchived: { $ne: true } }).distinct("_id") : [];
+    const oldAssignments = data.assignments ? await TeachingAssignment.find({ schoolId, teacherUserId: teacherId, academicSessionId: { $in: editableSessionIds }, status: "ACTIVE" }).lean() : [];
     if (data.name) teacher.name = data.name;
     if (data.status) teacher.status = data.status;
     await teacher.save();
     if (data.status && data.status !== "ACTIVE") await TeachingAssignment.updateMany({ schoolId, teacherUserId: teacherId, status: "ACTIVE" }, { $set: { status: "ENDED", endedAt: new Date() } });
     if(data.classAssignments)await this.saveClassAssignments(schoolId,teacherId,teacher.name,data.classAssignments);
-    const { assignments, classAssignments, name, status, employeeId: ignoredEmployeeId, ...profileData } = data;
+    const { assignments, classAssignments, name, status, employeeId: ignoredEmployeeId, ...profileFields } = data;
+    const profileData = { ...profileFields, ...(assignments !== undefined ? { teachingAssignmentsManaged: true } : {}) };
     if (Object.keys(profileData).length) await TeacherProfile.findOneAndUpdate({ schoolId, userId: teacherId }, { $set: profileData, $setOnInsert: { schoolId, userId: teacherId } }, { upsert: true, new: true });
     if (assignments) {
-      await TeachingAssignment.updateMany({ schoolId, teacherUserId: teacherId, status: "ACTIVE" }, { $set: { status: "ENDED", endedAt: new Date() } });
+      await TeachingAssignment.updateMany({ schoolId, teacherUserId: teacherId, academicSessionId: { $in: editableSessionIds }, status: "ACTIVE" }, { $set: { status: "ENDED", endedAt: new Date() } });
       if (assignments.length) await TeachingAssignment.insertMany(assignments.map((item: any) => ({ ...item, schoolId, teacherUserId: teacherId, status: "ACTIVE" })));
       const oldKeys = new Set(oldAssignments.map((item: any) => [item.academicSessionId, item.classId, item.sectionId, item.subjectId].map(String).join(":")));
       const newKeys = new Set(assignments.map((item: any) => [item.academicSessionId, item.classId, item.sectionId, item.subjectId].map(String).join(":")));
@@ -701,7 +761,17 @@ export class SchoolAdminService {
       data.teacherName = teacher.name;
     }
     data.code = data.code?.trim() || `${linkedClass.code}-${data.name.trim().toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
-    return Subject.create({ ...data, schoolId });
+    const { teachingAssignment, ...subjectData } = data;
+    const subject: any = await Subject.create({ ...subjectData, schoolId });
+    if (teachingAssignment) {
+      try {
+        await this.setSubjectTeachingAssignment(schoolId, String(subject._id), teachingAssignment);
+      } catch (error) {
+        await Subject.deleteOne({ _id: subject._id, schoolId });
+        throw error;
+      }
+    }
+    return subject;
   }
 
   static async getAcademicSessions(schoolId: string) {
@@ -737,26 +807,64 @@ export class SchoolAdminService {
     if (!session) throw { statusCode: 400, message: "Select or create an academic session for this school." };
     if (data.sectionId && !await SectionModel.exists({ _id: data.sectionId, schoolId, classId: data.classId })) throw { statusCode: 400, message: "Select a section belonging to this class and school." };
     if (data.teacherId && !await User.exists({ _id: data.teacherId, schoolId, userType: UserType.TEACHER })) throw { statusCode: 400, message: "Select a teacher belonging to this school." };
-    if (data.teacherId) {
-      const assigned = await TeachingAssignment.exists({ schoolId, teacherUserId: data.teacherId, academicSessionId: session._id, classId: data.classId, ...(data.sectionId ? { sectionId: data.sectionId } : {}), subjectId: data.subjectId, status: "ACTIVE" });
-      if (!assigned && String((await Subject.findOne({ _id: data.subjectId, schoolId }).select("teacherId"))?.teacherId || "") !== String(data.teacherId)) throw { statusCode: 400, message: "Select a teacher assigned to this subject, class, section, and session." };
-    }
+    const responsibleAssignment: any = data.sectionId ? await TeachingAssignment.findOne({ schoolId, academicSessionId: session._id, classId: data.classId, sectionId: data.sectionId, subjectId: data.subjectId, status: "ACTIVE" }).select("teacherUserId").lean() : null;
+    if (data.teacherId && String(responsibleAssignment?.teacherUserId || "") !== String(data.teacherId)) throw { statusCode: 400, message: "The selected teacher must match the saved assignment for this subject, class, section, and session. Assign the teacher in Subjects first." };
+    if (!data.teacherId && responsibleAssignment) data.teacherId = String(responsibleAssignment.teacherUserId);
+    const sectionRoom = data.sectionId ? await SectionModel.findOne({ _id: data.sectionId, classId: data.classId, schoolId }).select("roomNumber") : null;
+    const resolvedRoom = data.roomNumber || sectionRoom?.roomNumber;
     const sameDaySlots = await TimetableSlot.find({ schoolId, academicSessionId: session._id, dayOfWeek: data.dayOfWeek }).select("classId sectionId teacherId roomNumber startTime endTime").lean();
     const toMinutes = (time: string) => { const [hours, minutes] = time.split(":").map(Number); return hours * 60 + minutes; };
     const overlapping = sameDaySlots.filter((slot: any) => toMinutes(data.startTime) < toMinutes(slot.endTime) && toMinutes(data.endTime) > toMinutes(slot.startTime));
     const classConflict = overlapping.some((slot: any) => String(slot.classId) === String(data.classId) && (!data.sectionId || !slot.sectionId || String(slot.sectionId) === String(data.sectionId)));
     const teacherConflict = data.teacherId && overlapping.some((slot: any) => String(slot.teacherId || "") === String(data.teacherId));
-    const roomConflict = data.roomNumber && overlapping.some((slot: any) => String(slot.roomNumber || "").trim().toLowerCase() === String(data.roomNumber).trim().toLowerCase());
+    const roomConflict = resolvedRoom && overlapping.some((slot: any) => String(slot.roomNumber || "").trim().toLowerCase() === String(resolvedRoom).trim().toLowerCase());
     if (classConflict) throw { statusCode: 409, message: "This class or section already has a timetable entry during that time." };
     if (teacherConflict) throw { statusCode: 409, message: "This teacher is already assigned during that time." };
     if (roomConflict) throw { statusCode: 409, message: "This room is already booked during that time." };
     const teacher = data.teacherId ? await User.findOne({ _id: data.teacherId, schoolId }).select("name") : null;
-    const slot = await TimetableSlot.create({ ...data, schoolId, academicSessionId: session._id, subjectName: subject.name, teacherName: teacher?.name });
+    const slot = await TimetableSlot.create({ ...data, roomNumber: resolvedRoom, schoolId, academicSessionId: session._id, subjectName: subject.name, teacherName: teacher?.name });
     if (data.teacherId) {
       const section = data.sectionId ? await SectionModel.findOne({ _id: data.sectionId, schoolId }).select("name") : null;
       void TeacherNotification.create({ schoolId, teacherUserId: data.teacherId, title: "Timetable updated", message: `${subject.name} for ${linkedClass.name}${section?.name ? ` · ${section.name}` : ""} was scheduled on ${data.dayOfWeek} at ${data.startTime}.`, href: "/teacher/timetable" }).catch(() => console.warn("[TEACHER-NOTIFICATION] Unable to create timetable notification."));
     }
     return slot;
+  }
+
+  static async updateTimetableSlot(schoolId: string, slotId: string, data: any) {
+    const existing: any = await TimetableSlot.findOne({ _id: slotId, schoolId }).select("_id teacherId academicSessionId classId sectionId subjectId").lean();
+    if (!existing) throw { statusCode: 404, message: "Timetable lesson not found in this school." };
+    const [linkedClass, subject, session] = await Promise.all([
+      ClassModel.findOne({ _id: data.classId, schoolId }).select("name"),
+      Subject.findOne({ _id: data.subjectId, schoolId, classId: data.classId }).select("name"),
+      AcademicSession.findOne({ _id: data.academicSessionId, schoolId, isArchived: { $ne: true } }).select("_id name"),
+    ]);
+    if (!linkedClass || !subject || !session) throw { statusCode: 400, message: "Choose a valid active school session, class, and subject for this lesson." };
+    const section = data.sectionId ? await SectionModel.findOne({ _id: data.sectionId, classId: data.classId, schoolId }).select("_id name roomNumber") : null;
+    if (data.sectionId && !section) throw { statusCode: 400, message: "Select a section belonging to this class and school." };
+    const assigned: any = data.sectionId ? await TeachingAssignment.findOne({ schoolId, academicSessionId: session._id, classId: data.classId, sectionId: data.sectionId, subjectId: data.subjectId, status: "ACTIVE" }).select("teacherUserId").lean() : null;
+    const keepsExistingLessonOverride = Boolean(existing.teacherId && String(existing.teacherId) === String(data.teacherId) && String(existing.academicSessionId) === String(session._id) && String(existing.classId) === String(data.classId) && String(existing.sectionId || "") === String(data.sectionId || "") && String(existing.subjectId) === String(data.subjectId));
+    if (data.teacherId && String(assigned?.teacherUserId || "") !== String(data.teacherId) && !keepsExistingLessonOverride) throw { statusCode: 400, message: "The selected teacher must match the saved assignment for this subject, class, section, and session." };
+    if (!data.teacherId && assigned) data.teacherId = String(assigned.teacherUserId);
+    const roomNumber = data.roomNumber || section?.roomNumber;
+    const slots = await TimetableSlot.find({ schoolId, academicSessionId: session._id, dayOfWeek: data.dayOfWeek, _id: { $ne: slotId } }).select("classId sectionId teacherId roomNumber startTime endTime").lean();
+    const toMinutes = (time: string) => { const [hours, minutes] = time.split(":").map(Number); return hours * 60 + minutes; };
+    const overlaps = slots.filter((slot: any) => toMinutes(data.startTime) < toMinutes(slot.endTime) && toMinutes(data.endTime) > toMinutes(slot.startTime));
+    if (overlaps.some((slot: any) => String(slot.classId) === String(data.classId) && (!data.sectionId || !slot.sectionId || String(slot.sectionId) === String(data.sectionId)))) throw { statusCode: 409, message: "This class or section already has a timetable entry during that time." };
+    if (data.teacherId && overlaps.some((slot: any) => String(slot.teacherId || "") === String(data.teacherId))) throw { statusCode: 409, message: "This teacher is already assigned during that time." };
+    if (roomNumber && overlaps.some((slot: any) => String(slot.roomNumber || "").trim().toLowerCase() === String(roomNumber).trim().toLowerCase())) throw { statusCode: 409, message: "This room is already booked during that time." };
+    const teacher = data.teacherId ? await User.findOne({ _id: data.teacherId, schoolId }).select("name") : null;
+    const { teacherId: _teacherId, teacherName: _teacherName, ...lessonFields } = data;
+    return TimetableSlot.findOneAndUpdate(
+      { _id: slotId, schoolId },
+      { $set: { ...lessonFields, ...(teacher ? { teacherId: teacher._id, teacherName: teacher.name } : {}), subjectName: subject.name, roomNumber, academicSessionId: session._id }, ...(!teacher ? { $unset: { teacherId: "", teacherName: "" } } : {}) },
+      { new: true, runValidators: true },
+    );
+  }
+
+  static async deleteTimetableSlot(schoolId: string, slotId: string) {
+    const deleted = await TimetableSlot.findOneAndDelete({ _id: slotId, schoolId });
+    if (!deleted) throw { statusCode: 404, message: "Timetable lesson not found in this school." };
+    return { deleted: true, id: slotId };
   }
 
   static async getAdminAttendance(schoolId: string, from?: string, to?: string, classId?: string, sectionId?: string) {

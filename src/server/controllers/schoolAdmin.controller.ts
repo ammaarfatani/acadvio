@@ -259,6 +259,22 @@ export class SchoolAdminController {
     }
   }
 
+  static async setSubjectTeachingAssignment(req: Request, res: Response, next: NextFunction) {
+    try {
+      const schoolId = req.user?.schoolId;
+      if (!schoolId) throw { statusCode: 400, message: "No school tenant context." };
+      return sendSuccess(res, await SchoolAdminService.setSubjectTeachingAssignment(schoolId, req.params.subjectId as string, req.body), "Subject teacher assignment saved.");
+    } catch (error) { next(error); }
+  }
+
+  static async removeSubjectTeachingAssignment(req: Request, res: Response, next: NextFunction) {
+    try {
+      const schoolId = req.user?.schoolId;
+      if (!schoolId) throw { statusCode: 400, message: "No school tenant context." };
+      return sendSuccess(res, await SchoolAdminService.removeSubjectTeachingAssignment(schoolId, req.params.subjectId as string, req.body), "Subject teacher assignment removed.");
+    } catch (error) { next(error); }
+  }
+
   static async getAcademicSessions(req: Request, res: Response, next: NextFunction) {
     try { const schoolId = req.user?.schoolId; if (!schoolId) throw { statusCode: 400, message: "No school tenant context." }; return sendSuccess(res, await SchoolAdminService.getAcademicSessions(schoolId), "Academic sessions retrieved."); } catch (error) { next(error); }
   }
@@ -269,10 +285,33 @@ export class SchoolAdminController {
     try { const schoolId = req.user?.schoolId; if (!schoolId) throw { statusCode: 400, message: "No school tenant context." }; return sendSuccess(res, await SchoolAdminService.setCurrentAcademicSession(schoolId, req.params.sessionId as string), "Current academic session updated."); } catch (error) { next(error); }
   }
   static async getTimetable(req: Request, res: Response, next: NextFunction) {
-    try { const schoolId = req.user?.schoolId; if (!schoolId) throw { statusCode: 400, message: "No school tenant context." }; const query: any = { schoolId }; if (req.query.academicSessionId) query.academicSessionId = req.query.academicSessionId; if (req.query.classId) query.classId = req.query.classId; if (req.query.sectionId) query.sectionId = req.query.sectionId; if (req.query.dayOfWeek) query.dayOfWeek = req.query.dayOfWeek; const { TimetableSlot } = await import("../models/subject.model"); return sendSuccess(res, await TimetableSlot.find(query).sort({ dayOfWeek: 1, periodNumber: 1 }), "Timetable retrieved."); } catch (error) { next(error); }
+    try {
+      const schoolId = req.user?.schoolId;
+      if (!schoolId) throw { statusCode: 400, message: "No school tenant context." };
+      const query: any = { schoolId };
+      if (req.query.academicSessionId) query.academicSessionId = req.query.academicSessionId;
+      if (req.query.classId) query.classId = req.query.classId;
+      if (req.query.sectionId) query.sectionId = req.query.sectionId;
+      if (req.query.dayOfWeek) query.dayOfWeek = req.query.dayOfWeek;
+      const { TimetableSlot } = await import("../models/subject.model");
+      const slots = await TimetableSlot.find(query)
+        .populate("classId", "name")
+        .populate("sectionId", "name")
+        .populate("subjectId", "name")
+        .populate("teacherId", "name")
+        .sort({ dayOfWeek: 1, periodNumber: 1, startTime: 1 })
+        .lean();
+      return sendSuccess(res, slots, "Timetable retrieved.");
+    } catch (error) { next(error); }
   }
   static async createTimetableSlot(req: Request, res: Response, next: NextFunction) {
     try { const schoolId = req.user?.schoolId; if (!schoolId) throw { statusCode: 400, message: "No school tenant context." }; return sendSuccess(res, await SchoolAdminService.createTimetableSlot(schoolId, req.body), "Timetable slot created.", 201); } catch (error) { next(error); }
+  }
+  static async updateTimetableSlot(req: Request, res: Response, next: NextFunction) {
+    try { const schoolId = req.user?.schoolId; if (!schoolId) throw { statusCode: 400, message: "No school tenant context." }; return sendSuccess(res, await SchoolAdminService.updateTimetableSlot(schoolId, req.params.slotId as string, req.body), "Timetable lesson updated."); } catch (error) { next(error); }
+  }
+  static async deleteTimetableSlot(req: Request, res: Response, next: NextFunction) {
+    try { const schoolId = req.user?.schoolId; if (!schoolId) throw { statusCode: 400, message: "No school tenant context." }; return sendSuccess(res, await SchoolAdminService.deleteTimetableSlot(schoolId, req.params.slotId as string), "Timetable lesson deleted."); } catch (error) { next(error); }
   }
   static async getAttendanceReports(req: Request, res: Response, next: NextFunction) {
     try { const schoolId = req.user?.schoolId; if (!schoolId) throw { statusCode: 400, message: "No school tenant context." }; const data = await SchoolAdminService.getAdminAttendance(schoolId, req.query.from as string, req.query.to as string, req.query.classId as string, req.query.sectionId as string); return sendSuccess(res, data, "Attendance reports retrieved."); } catch (error) { next(error); }

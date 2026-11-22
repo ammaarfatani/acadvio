@@ -392,7 +392,7 @@ export class BulkImportService {
                                 const {permanentIdentity}=await import("./permanentIdentity.service");
                                 for(const {row:r} of items)r.data.employeeId=await permanentIdentity(schoolId,"employee",r.recordId,String(r.values.employeeId||"").trim()||undefined);
                                 await User.insertMany(items.map(({ row: r }) => ({ _id: new Types.ObjectId(r.recordId), schoolId, roleId: role._id, userType: UserType.TEACHER, employeeId:r.data.employeeId, name: r.data.name, email: r.data.email, passwordHash: r.data.passwordHash, status: UserStatus.ACTIVE, isEmailVerified: true })), { session });
-                                await TeacherProfile.insertMany(items.map(({ row: r }) => ({ schoolId, userId: r.recordId, qualification: r.data.qualification, employeeId: r.data.employeeId, phone: r.data.phone })), { session });
+                                await TeacherProfile.insertMany(items.map(({ row: r }) => ({ schoolId, userId: r.recordId, qualification: r.data.qualification, employeeId: r.data.employeeId, phone: r.data.phone, teachingAssignmentsManaged: true })), { session });
                                 const assignments = items.flatMap(({ row: r }) => r.data.assignments.map((a: any) => ({ ...a, schoolId, teacherUserId: r.recordId, status: "ACTIVE" })));
                                 if (assignments.length)
                                     await TeachingAssignment.insertMany(assignments, { session });

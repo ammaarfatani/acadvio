@@ -14,6 +14,7 @@ import DataChart from "./DataChart";
 import FeeDefaultersWorkspace from "./FeeDefaultersWorkspace";
 import SchoolFeeCollectionReport from "./SchoolFeeCollectionReport";
 import FeeCollectionMatrixReport from "./FeeCollectionMatrixReport";
+import StudentFeeDirectory from "./StudentFeeDirectory";
 import { useAuth } from "@/lib/auth-context";
 type Report = {
   key: string;
@@ -43,6 +44,7 @@ export default function SchoolReportCenter({
 }) {
   const { user } = useAuth();
   const [catalogue, setCatalogue] = useState<Report[]>([]),
+    [activeFeeDirectory, setActiveFeeDirectory] = useState(false),
     [showFeeDefaulters, setShowFeeDefaulters] = useState(false),
     [showFeeCollectionMatrix, setShowFeeCollectionMatrix] = useState(false),
     [showFeeCollection, setShowFeeCollection] = useState(false),
@@ -342,6 +344,13 @@ export default function SchoolReportCenter({
           {error}
         </div>
       )}
+      {!intelligence && user?.permissions?.includes("fees.view") && (
+        <nav aria-label="Report type" className="flex flex-wrap gap-2 rounded-lg border border-zinc-200 bg-zinc-50 p-2">
+          <button type="button" aria-current={!activeFeeDirectory ? "page" : undefined} onClick={() => setActiveFeeDirectory(false)} className={`rounded-md px-4 py-2.5 text-sm font-semibold ${!activeFeeDirectory ? "bg-white text-red-700 shadow-sm" : "text-zinc-600 hover:bg-white"}`}>Reports &amp; exports</button>
+          <button type="button" aria-current={activeFeeDirectory ? "page" : undefined} onClick={() => setActiveFeeDirectory(true)} className={`rounded-md px-4 py-2.5 text-sm font-semibold ${activeFeeDirectory ? "bg-white text-red-700 shadow-sm" : "text-zinc-600 hover:bg-white"}`}>Student directory · fee structure wise</button>
+        </nav>
+      )}
+      {activeFeeDirectory && !intelligence ? <StudentFeeDirectory /> : <>
       <section className="rounded-lg border bg-white p-5">
         <div className="grid gap-4 sm:grid-cols-3">
           <label className="text-sm font-medium">
@@ -1020,6 +1029,7 @@ export default function SchoolReportCenter({
           )}
         </>
       )}
+      </>}
     </fieldset>
     <style jsx global>{`@media print { body * { visibility: hidden !important; } #school-report-print-area, #school-report-print-area *, #fee-collection-print-area, #fee-collection-print-area *, #fee-matrix-print-area, #fee-matrix-print-area * { visibility: visible !important; } #school-report-print-area, #fee-collection-print-area, #fee-matrix-print-area { position: absolute; inset: 0; width: 100%; padding: 12mm; color: #111; background: #fff; } #school-report-print-area section { break-inside: auto; border: 0; overflow: visible !important; } #school-report-print-area table, #fee-collection-print-area table { width: 100%; border-collapse: collapse; font-size: 9pt; } #school-report-print-area th, #school-report-print-area td, #fee-collection-print-area th, #fee-collection-print-area td { border: 1px solid #777; padding: 4px; white-space: normal; } #school-report-print-area thead, #fee-collection-print-area thead { display: table-header-group; } #school-report-print-area tr, #fee-collection-print-area tr { break-inside: avoid; } #fee-collection-print-area article { break-inside: auto; } @page { size: A4 landscape; margin: 10mm; } }`}</style>
     </>

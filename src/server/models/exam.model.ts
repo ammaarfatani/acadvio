@@ -8,12 +8,14 @@ export interface IExamSchedule extends Document {
   academicSessionId?: mongoose.Types.ObjectId;
   academicSessionName?: string;
   classes: string[];
+  sections?: string[];
   subjects: string[];
   startDate: Date;
   endDate: Date;
   status: "DRAFT" | "SCHEDULED" | "IN_PROGRESS" | "PROCESSED" | "PUBLISHED";
   publishedAt?: Date;
   publishedByUserName?: string;
+  center?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -31,6 +33,7 @@ const ExamScheduleSchema = new Schema<IExamSchedule>(
     academicSessionId: { type: Schema.Types.ObjectId, ref: "AcademicSession" },
     academicSessionName: { type: String },
     classes: [{ type: String }],
+    sections: [{ type: Schema.Types.ObjectId, ref: "SectionModel" }],
     subjects: [{ type: String }],
     startDate: { type: Date, required: true },
     endDate: { type: Date, required: true },
@@ -42,6 +45,7 @@ const ExamScheduleSchema = new Schema<IExamSchedule>(
     },
     publishedAt: { type: Date },
     publishedByUserName: { type: String },
+    center: { type: String, trim: true, maxlength: 160 },
   },
   { timestamps: true },
 );

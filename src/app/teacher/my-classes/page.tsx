@@ -11,6 +11,7 @@ import Link from "next/link";
 interface ClassItem {
   classId: string;
   className: string;
+  classCategoryName?: string;
   classCode?: string;
   sectionId: string;
   sectionName: string;
@@ -97,7 +98,7 @@ export default function TeacherMyClassesPage() {
                       {cls.className} — {cls.sectionName}
                     </h2>
                     <span className="text-xs text-zinc-500 font-medium">
-                      Session: {cls.academicSessionName || "Current Session"}
+                      {cls.classCategoryName || "Uncategorized"} · Session: {cls.academicSessionName || "Current Session"}
                     </span>
                   </div>
 
