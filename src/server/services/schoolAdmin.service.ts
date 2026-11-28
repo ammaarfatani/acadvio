@@ -180,6 +180,10 @@ export class SchoolAdminService {
     if (!academicSession) throw { statusCode: 400, message: "Create or select an academic session for this school." };
     data.academicSessionId = academicSession._id; data.academicSessionName = academicSession.name;
 
+    if (data.scholarship) {
+      data.scholarship.effectiveDate = data.scholarship.effectiveDate || data.feeEffectiveDate || data.admissionDate || new Date();
+      data.scholarshipHistory = [{ ...data.scholarship, previousPercentage: 0, modifiedAt: new Date() }];
+    }
     // Student-wise Fee Structure & Concession assignment
     if (data.feeStructureId) {
       const fs = await FeeStructure.findOne({ _id: data.feeStructureId, schoolId }).session(dbSession || null);
@@ -248,6 +252,14 @@ export class SchoolAdminService {
     const { schoolId: ignoredSchoolId, studentId: ignoredPermanentId, admissionNumber: ignoredAdmission, photoData, photoStorageId: ignoredStorageId, ...safeData } = data;
     void ignoredStorageId;
 
+    delete safeData.scholarshipHistory;
+    if (data.scholarship !== undefined) {
+      if (!actor?.permissions?.includes("fees.update")) throw { statusCode: 403, message: "Scholarship changes require fees.update permission." };
+      const policy = { ...data.scholarship, effectiveDate: data.scholarship.effectiveDate || data.feeEffectiveDate || new Date() };
+      if (!Number.isFinite(Number(policy.percentage)) || policy.percentage < 0 || policy.percentage > 100 || !Number.isFinite(new Date(policy.effectiveDate).getTime())) throw { statusCode: 400, message: "Enter a valid scholarship percentage and effective date." };
+      safeData.scholarship = policy;
+      safeData.scholarshipHistory = [...(existing.scholarshipHistory?.length ? existing.scholarshipHistory : [{ ...(existing.scholarship || { percentage: 0, eligibleComponents: ["tuitionFee"] }), effectiveDate: existing.createdAt || new Date(0), modifiedAt: new Date() }]), { ...policy, previousPercentage: existing.scholarship?.percentage || 0, modifiedBy: actor.userId, modifiedAt: new Date() }];
+    }
     delete safeData.feeStructureTitle;
     const feeChanged = ["feeStructureId", "concessionType", "concessionValue", "concessionReason"].some(key => data[key] !== undefined && String(data[key]) !== String((existing as any)[key] ?? ""));
     if (feeChanged) {

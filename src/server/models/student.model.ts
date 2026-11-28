@@ -5,6 +5,9 @@ export interface IStudent extends Document {
   schoolId: mongoose.Types.ObjectId;
   studentId: string;
   admissionNumber: string;
+  /** Original source workbook identifier retained when its school-wide ID is already reserved. */
+  sourceAdmissionNumber?: string;
+  sourceStudentId?: string;
   name: string;
   nameUrdu?: string;
   nationality?: string;
@@ -38,6 +41,8 @@ export interface IStudent extends Document {
   feeStructureId?: mongoose.Types.ObjectId;
   feeStructureTitle?: string;
   concessionType?: "FIXED" | "PERCENTAGE";
+  scholarship?: any;
+  scholarshipHistory?: any[];
   concessionValue?: number;
   concessionReason?: string;
   feeStructureHistory?: Array<{
@@ -98,6 +103,8 @@ const StudentSchema = new Schema<IStudent>(
     },
     studentId: { type: String, required: true, immutable: true },
     admissionNumber: { type: String, required: true },
+    sourceAdmissionNumber: { type: String, trim: true, maxlength: 120 },
+    sourceStudentId: { type: String, trim: true, maxlength: 120 },
     name: { type: String, required: true, trim: true },
     nameUrdu: { type: String, trim: true, maxlength: 2000 },
     nationality: { type: String, trim: true, maxlength: 2000 },
@@ -130,6 +137,8 @@ const StudentSchema = new Schema<IStudent>(
     phone: { type: String },
     feeStructureId: { type: Schema.Types.ObjectId, ref: "FeeStructure" },
     feeStructureTitle: { type: String, trim: true },
+    scholarship: { percentage: { type: Number, min: 0, max: 100, default: 0 }, eligibleComponents: [{ type: String, enum: ["tuitionFee", "admissionFee", "examFee", "transportFee", "libraryFee", "computerFee", "otherCharges"] }], reason: String, remarks: String, effectiveDate: Date },
+    scholarshipHistory: [{ percentage: { type: Number, min: 0, max: 100 }, eligibleComponents: [String], reason: String, remarks: String, effectiveDate: Date, previousPercentage: Number, modifiedBy: String, modifiedAt: Date }],
     concessionType: { type: String, enum: ["FIXED", "PERCENTAGE"] },
     concessionValue: { type: Number, default: 0, min: 0 },
     concessionReason: { type: String, trim: true },

@@ -2,6 +2,7 @@ import mongoose, { Schema, Document } from "mongoose";
 import { SubscriptionStatus, SubscriptionPlan } from "../constants/subscription.constant";
 
 export interface ISchool extends Document {
+  zeroFeeReportLabel?: string;
   documentSettings?:any; documentSettingsRevision?:number; documentSetupCompletedAt?:Date;
   accountStatus?: "ACTIVE" | "DEACTIVATED";
   accountRevision?: number;
@@ -61,6 +62,7 @@ export interface ISchool extends Document {
 
 const SchoolSchema = new Schema<ISchool>(
   {
+    zeroFeeReportLabel: { type: String, trim: true, maxlength: 100, default: "Zero Fee Students" },
     accountStatus: {type:String,enum:["ACTIVE","DEACTIVATED"],default:"ACTIVE"},
     accountRevision: {type:Number,default:0},
     accountStatusReason: String, accountStatusChangedAt: Date,

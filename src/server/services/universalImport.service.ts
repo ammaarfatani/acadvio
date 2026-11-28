@@ -205,6 +205,16 @@ export class UniversalImportService {
       availableSheets.some(s =>
         ["Instructions", "Index", "Branches", "AcademicSessions", "ClassCategories", "Classes"].includes(s)
       );
+    // Acadivo's plan-specific master templates have two metadata worksheets and
+    // a description row under each entity header. Some descriptions do not use
+    // the usual "required/optional/format" keywords, so detect the template
+    // signature as a whole instead of accidentally importing those cells as
+    // real records from otherwise-empty sheets.
+    const isAcadivoMasterTemplate =
+      isMasterWorkbook &&
+      availableSheets.length >= 10 &&
+      availableSheets.some(s => norm(s) === "instructions") &&
+      availableSheets.some(s => norm(s) === "index");
 
     const targetEntities: EntityDefinition[] = [];
 
@@ -295,7 +305,7 @@ export class UniversalImportService {
           break;
         }
       }
-      if (isInstructionRow) {
+      if (isInstructionRow || isAcadivoMasterTemplate) {
         startRow = 2; // Row 1 was instruction/description row
       }
 
@@ -557,7 +567,7 @@ export class UniversalImportService {
               name: v.name,
               description: v.description || undefined,
               displayOrder: Number(v.displayOrder) || 0,
-              status: norm(v.status) === "inactive" ? "Inactive" : "Active",
+              status: norm(v.status) === "inactive" ? "INACTIVE" : "ACTIVE",
               categoryRef: v.categoryRef || undefined,
             };
             break;
@@ -678,6 +688,9 @@ export class UniversalImportService {
           }
 
           case "students": {
+            if (v.scholarshipPercentage && (!Number.isFinite(Number(v.scholarshipPercentage)) || Number(v.scholarshipPercentage) < 0 || Number(v.scholarshipPercentage) > 100)) throw new Error("Scholarship percentage must be between 0 and 100.");
+            const scholarshipPolicy = v.scholarshipPercentage !== undefined && v.scholarshipPercentage !== "" ? { percentage: Number(v.scholarshipPercentage), eligibleComponents: ["tuitionFee"], reason: v.scholarshipReason || "", remarks: v.scholarshipRemarks || "", effectiveDate: new Date(v.scholarshipEffectiveDate || v.admissionDate || new Date()) } : undefined;
+            if (scholarshipPolicy && !Number.isFinite(scholarshipPolicy.effectiveDate.getTime())) throw new Error("Invalid scholarship effective date.");
             const admNo = v.admissionNumber || `ADM-${new Date().getFullYear()}-${randomUUID().slice(0, 8)}`;
             const stuId = v.studentId || `STU-${randomUUID().slice(0, 8)}`;
 
@@ -691,6 +704,8 @@ export class UniversalImportService {
             row.data = {
               schoolId,
               name: v.name,
+              scholarship: scholarshipPolicy,
+              scholarshipHistory: scholarshipPolicy ? [{ ...scholarshipPolicy, previousPercentage: 0, modifiedAt: new Date(), modifiedBy: actorId }] : undefined,
               nameUrdu: v.nameUrdu || undefined,
               dob: new Date(v.dob),
               gender: ["Male", "Female", "Other"].includes(v.gender) ? v.gender : "Male",
@@ -947,7 +962,7 @@ export class UniversalImportService {
             row.data = {
               schoolId,
               title: v.title,
-              term: ["MID_TERM", "FINAL_TERM"].includes(v.term) ? v.term : "MID_TERM",
+              term: clean(v.term) || undefined,
               academicSessionName: v.sessionRef,
               classes: (v.classes || "").split(";").map(s => clean(s)).filter(Boolean),
               startDate: new Date(v.startDate),
@@ -1614,17 +1629,17 @@ export class UniversalImportService {
           break;
 
         case "classCategories":
-          await ClassCategory.insertMany(documentsToInsert, { ordered: false });
+          await ClassCategory.insertMany(documentsToInsert, { ordered: false, throwOnValidationError: true });
           ctx.classCategories.push(...documentsToInsert);
           break;
 
         case "classes":
-          await ClassModel.insertMany(documentsToInsert, { ordered: false });
+          await ClassModel.insertMany(documentsToInsert, { ordered: false, throwOnValidationError: true });
           ctx.classes.push(...documentsToInsert);
           break;
 
         case "sections":
-          await SectionModel.insertMany(documentsToInsert, { ordered: false });
+          await SectionModel.insertMany(documentsToInsert, { ordered: false, throwOnValidationError: true });
           ctx.sections.push(...documentsToInsert);
           break;
 
@@ -1786,10 +1801,21 @@ export class UniversalImportService {
           const {permanentIdentity}=await import("./permanentIdentity.service");
           for(let i=0;i<documentsToInsert.length;i++){
             const item=readyItems[i],doc=documentsToInsert[i];
-            doc.studentId=await permanentIdentity(schoolId,"student",doc._id,String(item.r.values?.studentId||"").trim()||undefined);
-            doc.admissionNumber=await permanentIdentity(schoolId,"admission",doc._id,String(item.r.values?.admissionNumber||"").trim()||undefined);
+            const sourceStudentId=String(item.r.values?.studentId||"").trim();
+            const sourceAdmissionNumber=String(item.r.values?.admissionNumber||"").trim();
+            const resolveLegacyIdentity=async(kind:"student"|"admission",source:string)=>{
+              try{return await permanentIdentity(schoolId,kind,doc._id,source||undefined)}
+              catch(error:any){
+                if(!source||error?.statusCode!==409||!String(error?.message||"").includes("Legacy ID"))throw error;
+                return await permanentIdentity(schoolId,kind,doc._id);
+              }
+            };
+            doc.studentId=await resolveLegacyIdentity("student",sourceStudentId);
+            doc.admissionNumber=await resolveLegacyIdentity("admission",sourceAdmissionNumber);
+            if(sourceStudentId&&sourceStudentId!==doc.studentId)doc.sourceStudentId=sourceStudentId;
+            if(sourceAdmissionNumber&&sourceAdmissionNumber!==doc.admissionNumber)doc.sourceAdmissionNumber=sourceAdmissionNumber;
           }
-          await Student.insertMany(documentsToInsert, { ordered: false });
+          await Student.insertMany(documentsToInsert, { ordered: false, throwOnValidationError: true });
           ctx.students.push(...documentsToInsert);
           break;
           }
@@ -1841,7 +1867,7 @@ export class UniversalImportService {
         }
 
         case "feeStructures":
-          await FeeStructure.insertMany(documentsToInsert, { ordered: false });
+          await FeeStructure.insertMany(documentsToInsert, { ordered: false, throwOnValidationError: true });
           break;
 
         case "feeChallans":
@@ -2091,12 +2117,16 @@ export class UniversalImportService {
       await BulkImport.updateOne({ _id: jobId, leaseToken }, { $set: updateSet });
     } catch (err: any) {
       console.warn(`[UniversalImport] Chunk insert warning on ${entity}:`, err.message);
+      const failureSet: Record<string, any> = { heartbeatAt: new Date() };
       for (const item of readyItems) {
         if (item.r.status !== "IMPORTED") {
           item.r.status = "FAILED";
           item.r.issues.push(err.message || "Database insert failed.");
+          failureSet[`rows.${item.index}.status`] = "FAILED";
+          failureSet[`rows.${item.index}.issues`] = item.r.issues;
         }
       }
+      await BulkImport.updateOne({ _id: jobId, leaseToken }, { $set: failureSet }).catch(() => {});
     }
   }
 
@@ -2207,6 +2237,10 @@ export class UniversalImportService {
 
   private static publicJob(job: any, page = 1) {
     const rows: StagedRow[] = job.rows || [];
+    const rawSheets = job.sheets || job.summary?.sheets || {};
+    const sheetStats = Array.isArray(rawSheets)
+      ? rawSheets
+      : Object.entries(rawSheets).map(([sheet, counts]: [string, any]) => ({ sheet, ...counts }));
     const pageSize = 50;
     const pages = Math.max(1, Math.ceil(rows.length / pageSize));
     const safePage = Math.min(pages, Math.max(1, Math.floor(page) || 1));
@@ -2223,7 +2257,7 @@ export class UniversalImportService {
       planTier: job.summary?.planTier,
       planName: job.summary?.planName,
       demoNotice: job.summary?.demoNotice,
-      sheets: job.sheets || job.summary?.sheets,
+      sheets: sheetStats,
       totalRows: job.summary?.total ?? 0,
       validRows: job.summary?.valid ?? 0,
       duplicateRows: job.summary?.duplicate ?? 0,

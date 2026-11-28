@@ -110,7 +110,7 @@ export default function StudentsPage() {
 
   function openStudentEditor(s: any) {
                             setEditingStudent(s);
-                            setStudentFee({ ...emptyStudentFee(), feeStructureId: s.feeStructureId || "", concessionType: s.concessionType || "FIXED", concessionValue: s.concessionValue || 0, concessionReason: s.concessionReason || "" });
+                            setStudentFee({ ...emptyStudentFee(), scholarship: { ...emptyStudentFee().scholarship, ...(s.scholarship || {}) }, feeStructureId: s.feeStructureId || "", concessionType: s.concessionType || "FIXED", concessionValue: s.concessionValue || 0, concessionReason: s.concessionReason || "" });
                             setOptionalDetails(
                               Object.fromEntries(
                                 OPTIONAL_STUDENT_FIELDS.map(([key]) => [

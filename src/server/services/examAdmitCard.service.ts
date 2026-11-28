@@ -10,6 +10,8 @@ import { defaultDocumentStyle } from "../../lib/document-templates";
 import { examAdmitCardsPdf } from "./examAdmitCardPdf.service";
 import { AuditLog } from "../models/auditLog.model";
 import { School } from "../models/school.model";
+import { ClassModel } from "../models/classSection.model";
+import { ClassCategory } from "../models/classCategory.model";
 
 const activeWorkers = new Set<string>();
 const batchSize = 200;
@@ -115,6 +117,14 @@ export async function admitCardDashboard(schoolId: string, examId: string, query
   const filter: any = { schoolId, examId };
   if (query.classId) { studentFilter.classId = filter.classId = query.classId; }
   if (query.sectionId) { studentFilter.sectionId = filter.sectionId = query.sectionId; }
+  if (query.categoryId) {
+    const category = await ClassCategory.findOne({ _id: query.categoryId, schoolId }).select("_id").lean();
+    if (!category) throw { statusCode: 404, message: "Class category not found in this school." };
+    const categoryClasses = (await ClassModel.find({ schoolId, classCategoryId: query.categoryId }).select("_id").lean()).map((item: any) => String(item._id));
+    if (query.classId) {
+      if (!categoryClasses.includes(String(query.classId))) { studentFilter._id = { $exists: false }; filter._id = { $exists: false }; }
+    } else { studentFilter.classId = { $in: categoryClasses }; filter.classId = { $in: categoryClasses }; }
+  }
   if (query.status) filter.status = query.status;
   const search = String(query.search || "").trim();
   const regex = search ? new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") : null;
@@ -137,38 +147,64 @@ export async function admitCardDashboard(schoolId: string, examId: string, query
 export async function regenerateAdmitCards(schoolId: string, examId: string, cardIds: string[], actorUserId: string) {
   const exam: any = await ExamSchedule.findOne({ _id: examId, schoolId }).lean();
   if (!exam) throw { statusCode: 404, message: "Examination not found." };
-  const cards: any[] = await ExamAdmitCard.find({ _id: { $in: cardIds }, schoolId, examId }).lean();
-  if (cards.length !== new Set(cardIds).size) throw { statusCode: 404, message: "One or more selected admit cards were not found." };
+  const requestedIds = [...new Set(cardIds.map(String))];
+  const cards: any[] = await ExamAdmitCard.find({ _id: { $in: requestedIds }, schoolId, examId }).lean();
+  const cardById = new Map(cards.map((card) => [String(card._id), card]));
+  const missingIds = requestedIds.filter((id) => !cardById.has(id));
   const [profile, lessons] = await Promise.all([SchoolService.getSchoolProfile(schoolId), ExamTimetable.find({ schoolId, examId }).populate({ path: "subjectId", select: "name", match: { schoolId } }).lean()]);
+  const studentIds = cards.map((card) => card.studentId);
+  const students: any[] = studentIds.length ? await Student.find({ _id: { $in: studentIds }, ...studentFilterForExam(schoolId, exam) }).select("name photoUrl admissionNumber studentId rollNumber classId className sectionId sectionName academicSessionName parentInfo branchId").lean() : [];
+  const studentById = new Map(students.map((student) => [String(student._id), student]));
+  const failures: Array<{ cardId: string; message: string }> = missingIds.map((cardId) => ({ cardId, message: "Admit card was not found in this examination." }));
   let updated = 0;
-  for (const card of cards) {
-    const student: any = await Student.findOne({ _id: card.studentId, ...studentFilterForExam(schoolId, exam) }).select("name photoUrl admissionNumber studentId rollNumber classId className sectionId sectionName academicSessionName parentInfo branchId").lean();
-    if (!student) continue;
-    const snapshot = buildSnapshot(exam, student, (lessons as any[]).map((p) => ({ ...p, subjectName: p.subjectId?.name || p.subjectName })), profile, profile.documentSettings);
-    await ExamAdmitCard.updateOne({ _id: card._id, schoolId }, { $push: { history: { version: card.version, status: card.status, snapshot: card.snapshot, changedAt: new Date(), changedBy: actorUserId } }, $set: { snapshot, referenceNumber: snapshot.referenceNumber, status: card.status === "PUBLISHED" ? "PUBLISHED" : "DRAFT", timetableOutdatedAt: null, ...(card.status === "DRAFT" || card.status === "INELIGIBLE" ? { publishedAt: null, publishedBy: null } : {}) }, $inc: { version: 1 } });
-    updated++;
+  const namedLessons = (lessons as any[]).map((p) => ({ ...p, subjectName: p.subjectId?.name || p.subjectName }));
+  for (let offset = 0; offset < cards.length; offset += 25) {
+    await Promise.all(cards.slice(offset, offset + 25).map(async (card) => {
+      const cardId = String(card._id), student = studentById.get(String(card.studentId));
+      if (!student) { failures.push({ cardId, message: "Student is no longer eligible for this examination." }); return; }
+      const snapshot = buildSnapshot(exam, student, namedLessons, profile, profile.documentSettings);
+      try {
+        await ExamAdmitCard.updateOne({ _id: card._id, schoolId }, { $push: { history: { version: card.version, status: card.status, snapshot: card.snapshot, changedAt: new Date(), changedBy: actorUserId } }, $set: { snapshot, referenceNumber: snapshot.referenceNumber, status: card.status === "PUBLISHED" ? "PUBLISHED" : "DRAFT", timetableOutdatedAt: null, ...(card.status === "DRAFT" || card.status === "INELIGIBLE" ? { publishedAt: null, publishedBy: null } : {}) }, $inc: { version: 1 } });
+        updated++;
+      } catch { failures.push({ cardId, message: "Could not regenerate this admit card. Retry it." }); }
+    }));
   }
   await AuditLog.create({ schoolId, actorUserId, action: "EXAM_ADMIT_CARDS_REGENERATED", performedByName: actorUserId, details: `Regenerated ${updated} admit card(s) for examination ${exam.title}; prior snapshots were retained.` });
-  return { updated };
+  return { updated, failed: failures.length, failures };
 }
 
 export async function publishAdmitCards(schoolId: string, examId: string, cardIds: string[], actorUserId: string) {
   const exam: any = await ExamSchedule.findOne({ _id: examId, schoolId }).lean();
   if (!exam) throw { statusCode: 404, message: "Examination not found." };
   if (exam.status === "DRAFT") throw { statusCode: 409, message: "Finalize this examination schedule before publishing admit cards." };
-  let cards: any[] = await ExamAdmitCard.find({ _id: { $in: cardIds }, schoolId, examId, status: "DRAFT" }).lean();
-  if (cards.length !== new Set(cardIds).size) throw { statusCode: 409, message: "Select existing draft admit cards to publish." };
-  const regenerated = await regenerateAdmitCards(schoolId, examId, cardIds, actorUserId);
-  if (regenerated.updated !== cards.length) throw { statusCode: 409, message: "A selected student is no longer eligible. Regenerate the examination cards and review the selection." };
-  cards = await ExamAdmitCard.find({ _id: { $in: cardIds }, schoolId, examId, status: "DRAFT" }).lean();
-  const publishedAt = new Date();
-  await ExamAdmitCard.updateMany({ _id: { $in: cardIds }, schoolId, examId, status: "DRAFT" }, { $set: { status: "PUBLISHED", publishedAt, publishedBy: actorUserId } });
-  for (const card of cards) {
-    const parents: any[] = await ParentProfile.find({ schoolId, studentIds: card.studentId }).select("userId").lean();
-    if (parents.length) await TeacherNotification.insertMany(parents.map((parent) => ({ schoolId, teacherUserId: parent.userId, studentId: card.studentId, dedupeKey: `exam-admit-card:${card._id}:v${card.version}`, title: `${exam.title} admit card available`, message: `The admit card and examination timetable for ${card.snapshot.student.name} are now available.`, href: "/parent/academics" })), { ordered: false }).catch((error: any) => { if (error?.code !== 11000 && !Array.isArray(error?.writeErrors)) throw error; });
+  const requestedIds = [...new Set(cardIds.map(String))];
+  const existing: any[] = await ExamAdmitCard.find({ _id: { $in: requestedIds }, schoolId, examId }).select("_id status").lean();
+  const existingById = new Map(existing.map((card) => [String(card._id), card]));
+  const failed: Array<{ cardId: string; message: string }> = requestedIds.filter((id) => !existingById.has(id)).map((cardId) => ({ cardId, message: "Admit card was not found in this examination." }));
+  const drafts = existing.filter((card) => card.status === "DRAFT").map((card) => String(card._id));
+  for (const card of existing.filter((item) => item.status !== "DRAFT")) failed.push({ cardId: String(card._id), message: card.status === "PUBLISHED" ? "Already published." : "Card is ineligible; correct the student's examination eligibility and regenerate it." });
+  if (!drafts.length) return { published: 0, failed: failed.length, failures: failed, publishedAt: null };
+  const regenerated = await regenerateAdmitCards(schoolId, examId, drafts, actorUserId);
+  failed.push(...regenerated.failures);
+  const readyIds = drafts.filter((id) => !regenerated.failures.some((failure) => failure.cardId === id));
+  const cards: any[] = readyIds.length ? await ExamAdmitCard.find({ _id: { $in: readyIds }, schoolId, examId, status: "DRAFT" }).lean() : [];
+  if (cards.length !== readyIds.length) {
+    const readySet = new Set(cards.map((card) => String(card._id)));
+    for (const cardId of readyIds.filter((id) => !readySet.has(id))) failed.push({ cardId, message: "Card status changed before publication. Retry after refreshing." });
   }
+  if (!cards.length) return { published: 0, failed: failed.length, failures: failed, publishedAt: null };
+  const publishedAt = new Date();
+  const publishedIds = cards.map((card) => card._id);
+  await ExamAdmitCard.updateMany({ _id: { $in: publishedIds }, schoolId, examId, status: "DRAFT" }, { $set: { status: "PUBLISHED", publishedAt, publishedBy: actorUserId } });
+  const parents: any[] = await ParentProfile.find({ schoolId, studentIds: { $in: cards.map((card) => card.studentId) } }).select("userId studentIds").lean();
+  const cardByStudent = new Map(cards.map((card) => [String(card.studentId), card]));
+  const notifications = parents.flatMap((parent) => (parent.studentIds || []).map(String).filter((id: string) => cardByStudent.has(id)).map((studentId: string) => {
+    const card = cardByStudent.get(studentId)!;
+    return { schoolId, teacherUserId: parent.userId, studentId, dedupeKey: `exam-admit-card:${card._id}:v${card.version}`, title: `${exam.title} admit card available`, message: `The admit card and examination timetable for ${card.snapshot.student.name} are now available.`, href: "/parent/academics" };
+  }));
+  if (notifications.length) await TeacherNotification.insertMany(notifications, { ordered: false }).catch((error: any) => { if (error?.code !== 11000 && !Array.isArray(error?.writeErrors)) throw error; });
   await AuditLog.create({ schoolId, actorUserId, action: "EXAM_ADMIT_CARDS_PUBLISHED", performedByName: actorUserId, details: `Published ${cards.length} admit card(s) for examination ${exam.title}.` });
-  return { published: cards.length, publishedAt };
+  return { published: cards.length, failed: failed.length, failures: failed, publishedAt };
 }
 
 export async function notifyPublishedAdmitCardsScheduleChanged(schoolId: string, lesson: any) {
@@ -209,10 +245,14 @@ export async function notifyPublishedAdmitCardsScheduleChanged(schoolId: string,
   return { notified: notifications.length };
 }
 
-export async function getAdminAdmitCardPdf(schoolId: string, examId: string, options: { cardIds?: string[]; classId?: string; sectionId?: string }) {
+export async function getAdminAdmitCardPdf(schoolId: string, examId: string, options: { cardIds?: string[]; categoryId?: string; classId?: string; sectionId?: string; status?: AdmitCardStatus; search?: string }) {
   const exam: any = await ExamSchedule.findOne({ _id: examId, schoolId }).lean();
   if (!exam) throw { statusCode: 404, message: "Examination not found." };
-  const query: any = { schoolId, examId, ...(options.cardIds?.length ? { _id: { $in: options.cardIds } } : {}), ...(options.classId ? { classId: options.classId } : {}), ...(options.sectionId ? { sectionId: options.sectionId } : {}) };
+  const search = String(options.search || "").trim();
+  const regex = search ? new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") : null;
+  const categoryClasses = options.categoryId ? (await ClassModel.find({ schoolId, classCategoryId: options.categoryId }).select("_id").lean()).map((item: any) => String(item._id)) : undefined;
+  if (options.categoryId && options.classId && !categoryClasses!.includes(String(options.classId))) throw { statusCode: 400, message: "The selected class does not belong to this category." };
+  const query: any = { schoolId, examId, ...(options.cardIds?.length ? { _id: { $in: options.cardIds } } : {}), ...(categoryClasses ? { classId: { $in: categoryClasses } } : {}), ...(options.classId ? { classId: options.classId } : {}), ...(options.sectionId ? { sectionId: options.sectionId } : {}), ...(options.status ? { status: options.status } : {}), ...(regex ? { $or: [{ "snapshot.student.name": regex }, { "snapshot.student.rollNumber": regex }, { "snapshot.student.admissionNumber": regex }] } : {}) };
   const cards: any[] = await ExamAdmitCard.find(query).sort({ classId: 1, sectionId: 1, "snapshot.student.rollNumber": 1 }).limit(5000).lean();
   if (!cards.length) throw { statusCode: 404, message: "No admit cards are available for this selection." };
   return { file: await examAdmitCardsPdf(cards), filename: `${String(exam.title).replace(/[^a-z0-9]+/gi, "-")}-admit-cards.pdf` };

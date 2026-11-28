@@ -269,6 +269,7 @@ export class ReceptionistService {
               concessionType: data.concessionType || undefined,
               concessionValue: Math.max(0, Number(data.concessionValue) || 0),
               concessionReason: data.concessionReason || undefined,
+              scholarship: data.scholarship,
               admissionNumber,
               admissionDate: new Date(),
               address: data.address,

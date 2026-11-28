@@ -601,7 +601,7 @@ export const reportFilters = z
     employeeId: id.optional(),
     examId: id.optional(),
     subjectId: id.optional(),
-    term: z.enum(["MID_TERM", "FINAL_TERM"]).optional(),
+    term: z.string().trim().max(60).optional(),
     status: z.string().trim().max(30).optional(),
     department: z.string().trim().max(100).optional(),
     role: z
@@ -788,7 +788,7 @@ export function reportCatalogue(actor: AuthenticatedUser) {
         Object.entries(v.filters).map(([key, path]) => [
           key,
           key === "term"
-            ? ["MID_TERM", "FINAL_TERM"]
+            ? []
             : v.model.schema.path(path)?.enumValues || [],
         ]),
       ),

@@ -970,6 +970,8 @@ export class FinanceService {
           concessionType: resolvedAssignment?.assignment?.concessionType || s.concessionType,
           concessionValue: resolvedAssignment?.assignment?.concessionValue ?? s.concessionValue,
           concessionReason: resolvedAssignment?.assignment?.concessionReason || s.concessionReason,
+          scholarship: s.scholarship,
+          scholarshipHistory: s.scholarshipHistory,
           parentInfo: s.parentInfo,
         },
         structure: effectiveFeeStructure,

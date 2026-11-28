@@ -191,7 +191,7 @@ export default function AnnualMarksheet({
                     <td key={c.examId}>{score(r.scores?.[i])}</td>
                   ))}
                   <td>
-                    {data.policy?.method !== "WEIGHTED" && (
+                    {!(["WEIGHTED", "AVERAGE"].includes(data.policy?.method)) && (
                       <span className="block">
                         {r.total == null
                           ? "Incomplete"
@@ -223,7 +223,7 @@ export default function AnnualMarksheet({
           </span>
           <div>
             <b>{percent(overall.percentage)}</b>
-            {data.policy?.method !== "WEIGHTED" && (
+            {!(["WEIGHTED", "AVERAGE"].includes(data.policy?.method)) && (
               <p className="mt-1 text-sm">
                 {overall.obtained == null
                   ? "Marks incomplete"

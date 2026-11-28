@@ -11,6 +11,7 @@
     "dev:backend": "tsx watch src/server/index.ts",
     "build": "next build",
     "start": "next start",
+    "test": "tsx --test tests/studentFeeDirectory.test.ts tests/assessmentMath.test.ts tests/examScheduleValidation.test.ts tests/examDepartment.integration.test.ts",
     "lint": "next lint",
     "seed": "tsx src/server/utils/seed.ts",
     "backend": "tsx src/server/index.ts",

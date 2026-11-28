@@ -1,3 +1,4 @@
+import { calculateScholarship, ScholarshipPolicy } from "./scholarshipCalculation.service";
 
 
 const schoolDayEnd = (value: Date) => new Date(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi", year: "numeric", month: "2-digit", day: "2-digit" }).format(value) + "T23:59:59.999+05:00");
@@ -15,6 +16,8 @@ export interface FeeCalculationInput {
     sectionName?: string;
     feeStructureId?: any;
     feeStructureTitle?: string;
+    scholarship?: ScholarshipPolicy;
+    scholarshipHistory?: ScholarshipPolicy[];
     concessionType?: "FIXED" | "PERCENTAGE";
     concessionValue?: number;
     concessionReason?: string;
@@ -72,6 +75,7 @@ export interface FeeCalculationInput {
 }
 
 export interface FeeCalculationResult {
+  scholarshipPercentage: number;
   studentId: any;
   studentName: string;
   fatherName: string;
@@ -156,7 +160,11 @@ export class FeeCalculationService {
 
     // 3. Totals before and after concession
     const originalTotalPKR = admissionFee + baseTuitionFee + examFee + transportFee + libraryFee + computerFee + otherCharges + customTotal;
-    const netMonthlyFeePKR = money(Math.max(0, admissionFee + netTuitionFee + examFee + transportFee + libraryFee + computerFee + otherCharges + customTotal - standardDiscount));
+    const billingCutoff = new Date(dueDate);
+    const policies = [...(student.scholarshipHistory || [])].sort((a,b) => new Date(a.effectiveDate || 0).getTime() - new Date(b.effectiveDate || 0).getTime());
+    const policy = policies.length ? policies.filter(p => new Date(p.effectiveDate || 0) <= billingCutoff).at(-1) : student.scholarship;
+    const scholarship = calculateScholarship({ admissionFee, tuitionFee: baseTuitionFee, examFee, transportFee, libraryFee, computerFee, otherCharges: otherCharges + customTotal }, policy, billingCutoff, standardDiscount + concessionAmount);
+    const netMonthlyFeePKR = money(Math.max(0, originalTotalPKR - standardDiscount - concessionAmount - scholarship.scholarshipDeduction));
     const totalAmountPKR = Math.max(0, netMonthlyFeePKR + (previousBalance > 0 ? previousBalance : 0));
 
     // 4. Early Payment Discount Policy
@@ -259,6 +267,7 @@ export class FeeCalculationService {
     }
 
     return {
+      scholarshipPercentage: policy?.percentage || 0,
       studentId: student._id,
       studentName: student.name,
       fatherName: student.parentInfo?.fatherName || "Not recorded",
@@ -285,7 +294,7 @@ export class FeeCalculationService {
         arrears: previousBalance > 0 ? previousBalance : 0,
         lateFeeFine: 0,
         discount: standardDiscount + concessionAmount,
-        scholarship: 0,
+        scholarship: scholarship.scholarshipDeduction,
       },
       originalTotalPKR,
       concessionAmount,

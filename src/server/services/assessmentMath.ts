@@ -1,4 +1,4 @@
-export type AssessmentMethod = "WEIGHTED" | "CUMULATIVE" | "FINAL_ONLY";
+export type AssessmentMethod = "WEIGHTED" | "CUMULATIVE" | "AVERAGE" | "FINAL_ONLY";
 export function configuredGrade(percentage: number | null, rules: any[]) {
   if (percentage === null) return "Incomplete";
   const rounded = Number(percentage.toFixed(2));
@@ -15,6 +15,8 @@ export function calculateAssessment(
     components: { examId: string; weight?: number }[];
     absence: string;
     requireAllSubjects: boolean;
+    passingMode?: "OVERALL" | "SUBJECTS" | "BOTH";
+    passingPercentage?: number;
   },
   subjects: any[],
   results: any[],
@@ -100,6 +102,8 @@ export function calculateAssessment(
       ? null
       : policy.method === "WEIGHTED"
         ? scores.reduce((n, s) => n + (s.obtained! / s.max!) * s.weight!, 0)
+      : policy.method === "AVERAGE"
+        ? scores.reduce((sum, score) => sum + (score.obtained! / score.max!) * 100, 0) / scores.length
         : (rawObtained! / rawMax!) * 100;
     const requiredPass =
       Number.isFinite(subject.passingMarks) && subject.totalMarks > 0
@@ -109,7 +113,9 @@ export function calculateAssessment(
       ? "INCOMPLETE"
       : scores.some((s) => s.isAbsent) && policy.absence === "ZERO_FAIL"
         ? "FAILED"
-        : requiredPass === null
+        : policy.passingMode === "OVERALL"
+          ? "NOT_REQUIRED"
+          : requiredPass === null
           ? "UNCONFIGURED"
           : Number(percentage!.toFixed(2)) >= Number(requiredPass.toFixed(2))
             ? "PASSED"
@@ -118,8 +124,8 @@ export function calculateAssessment(
       subjectId: String(subject._id),
       name: subject.name,
       scores,
-      total: policy.method === "WEIGHTED" ? null : rawObtained,
-      max: policy.method === "WEIGHTED" ? null : rawMax,
+      total: policy.method === "WEIGHTED" || policy.method === "AVERAGE" ? null : rawObtained,
+      max: policy.method === "WEIGHTED" || policy.method === "AVERAGE" ? null : rawMax,
       percentage,
       grade: configuredGrade(percentage, rules),
       status,
@@ -130,20 +136,20 @@ export function calculateAssessment(
     rows.every(
       (r) =>
         r.percentage !== null &&
-        r.status !== "UNCONFIGURED" &&
+        (policy.passingMode === "OVERALL" || r.status !== "UNCONFIGURED") &&
         r.grade !== "Not configured",
     );
   const obtained =
-      policy.method === "WEIGHTED" || !complete
+      policy.method === "WEIGHTED" || policy.method === "AVERAGE" || !complete
         ? null
         : rows.reduce((n, r) => n + r.total!, 0),
     max =
-      policy.method === "WEIGHTED" || !complete
+      policy.method === "WEIGHTED" || policy.method === "AVERAGE" || !complete
         ? null
         : rows.reduce((n, r) => n + r.max!, 0);
   const percentage = !complete
     ? null
-    : policy.method === "WEIGHTED"
+    : policy.method === "WEIGHTED" || policy.method === "AVERAGE"
       ? rows.reduce((n, r) => n + r.percentage!, 0) / rows.length
       : (obtained! / max!) * 100;
   return {
@@ -155,7 +161,9 @@ export function calculateAssessment(
       grade: configuredGrade(percentage, rules),
       status: !complete
         ? "INCOMPLETE"
-        : rows.some((r) => r.status === "FAILED")
+        : (policy.passingMode === "OVERALL" || policy.passingMode === "BOTH") && percentage! < (policy.passingPercentage ?? 0)
+          ? "FAILED"
+          : (policy.passingMode === "SUBJECTS" || policy.passingMode === "BOTH" || !policy.passingMode) && rows.some((r) => r.status === "FAILED")
           ? "FAILED"
           : "PASSED",
       complete,

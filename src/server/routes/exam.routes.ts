@@ -8,14 +8,17 @@ import { annualMarksheet } from "../services/marksheet.service";
 import { readMarksheetPrintSettings } from "../services/marksheetPrintSettings.service";
 import { preprintedMarksheetPdf } from "../services/preprintedMarksheetPdf.service";
 import { AssessmentPolicy } from "../models/assessmentPolicy.model";
-import { ExamSchedule } from "../models/exam.model";
+import { ExamDefinition, ExamSchedule } from "../models/exam.model";
 import { admitCardDashboard, admitCardJob, enqueueAdmitCardGeneration, getAdminAdmitCardPdf, publishAdmitCards, regenerateAdmitCards, verifyPublicAdmitCard } from "../services/examAdmitCard.service";
 import { examAdmitCardsPdf } from "../services/examAdmitCardPdf.service";
 import { examTimetableReport, examTimetableReportPdf } from "../services/examTimetableReport.service";
 import { SchoolService } from "../services/school.service";
 import { AcademicSession } from "../models/academicSession.model";
 import { ClassModel, SectionModel } from "../models/classSection.model";
+import { ClassCategory } from "../models/classCategory.model";
 import { Student } from "../models/student.model";
+import { TimetableSlot } from "../models/subject.model";
+import { SchoolCalendar } from "../models/workforce.model";
 import { ProcessedResult } from "../models/exam.model";
 import { AuditLog } from "../models/auditLog.model";
 import { calculateAssessment } from "../services/assessmentMath";
@@ -90,6 +93,32 @@ router.post(
   validate(ExamScheduleSchema),
   ExamController.createExam,
 );
+router.get("/definitions", requireUserType(...allowedRoles), requirePermission("exams.view"), async (req, res, next) => {
+  try {
+    const query = z.object({ academicSessionId: z.string().regex(/^[a-f\d]{24}$/i) }).strict().parse(req.query);
+    const definitions = await ExamDefinition.find({ schoolId: req.user!.schoolId, academicSessionId: query.academicSessionId }).sort({ displayOrder: 1, _id: 1 }).lean();
+    return sendSuccess(res, definitions);
+  } catch (error) { next(error); }
+});
+router.post("/definitions", requireUserType(UserType.SCHOOL_ADMIN, UserType.EXAM_STAFF), requirePermission("exams.manage"), async (req, res, next) => {
+  try {
+    const input = z.object({ academicSessionId: z.string().regex(/^[a-f\d]{24}$/i), name: z.string().trim().min(1).max(100), shortName: z.string().trim().min(1).max(30), displayOrder: z.number().int().min(0).max(1000), type: z.string().trim().max(60).optional(), defaultMaxMarks: z.number().positive().max(10000).optional() }).strict().parse(req.body);
+    if (!(await AcademicSession.exists({ _id: input.academicSessionId, schoolId: req.user!.schoolId }))) throw { statusCode: 404, message: "Academic session not found in this school." };
+    const definition = await ExamDefinition.create({ ...input, schoolId: req.user!.schoolId, status: "ACTIVE" });
+    await AuditLog.create({ schoolId: req.user!.schoolId, actorUserId: req.user!.userId, actorEmail: req.user!.email, actorRole: req.user!.userType, action: "EXAM_DEFINITION_CREATED", resource: "ExamDefinition", entityId: String(definition._id), details: JSON.stringify(input) });
+    return sendSuccess(res, definition, "Examination added to this session's settings.", 201);
+  } catch (error) { next(error); }
+});
+router.patch("/definitions/:definitionId", requireUserType(UserType.SCHOOL_ADMIN, UserType.EXAM_STAFF), requirePermission("exams.manage"), async (req, res, next) => {
+  try {
+    const definitionId = z.string().regex(/^[a-f\d]{24}$/i).parse(req.params.definitionId);
+    const input = z.object({ name: z.string().trim().min(1).max(100).optional(), shortName: z.string().trim().min(1).max(30).optional(), displayOrder: z.number().int().min(0).max(1000).optional(), type: z.string().trim().max(60).optional(), defaultMaxMarks: z.number().positive().max(10000).nullable().optional(), status: z.enum(["ACTIVE", "INACTIVE"]).optional() }).strict().refine((value) => Object.keys(value).length > 0).parse(req.body);
+    const definition = await ExamDefinition.findOneAndUpdate({ _id: definitionId, schoolId: req.user!.schoolId }, { $set: input }, { new: true, runValidators: true });
+    if (!definition) throw { statusCode: 404, message: "Examination definition not found." };
+    await AuditLog.create({ schoolId: req.user!.schoolId, actorUserId: req.user!.userId, actorEmail: req.user!.email, actorRole: req.user!.userType, action: "EXAM_DEFINITION_UPDATED", resource: "ExamDefinition", entityId: String(definition._id), details: JSON.stringify(input) });
+    return sendSuccess(res, definition);
+  } catch (error) { next(error); }
+});
 
 // Lookups for Dropdowns & Candidate Management
 router.get(
@@ -98,6 +127,10 @@ router.get(
   requirePermission("exams.view"),
   ExamController.getClasses,
 );
+router.get("/classes/categories", requireUserType(...allowedRoles), requirePermission("exams.view"), async (req, res, next) => {
+  try { return sendSuccess(res, await ClassCategory.find({ schoolId: req.user!.schoolId }).sort({ displayOrder: 1, name: 1 }).lean()); }
+  catch (error) { next(error); }
+});
 router.get(
   "/sections",
   requireUserType(...allowedRoles),
@@ -381,10 +414,20 @@ router.post("/schedules/:examId/finalize", requireUserType(UserType.EXAM_STAFF, 
 router.get("/schedules/:examId/readiness",requireUserType(...allowedRoles),requirePermission("exams.view"),async(req,res,next)=>{
  try{const examId=objectId.parse(req.params.examId);return sendSuccess(res,await examTimetableReadiness(req.user!.schoolId!,examId));}catch(error){next(error);}
 });
+router.get("/timetable/slots", requireUserType(...allowedRoles), requirePermission("exams.view"), async (req, res, next) => {
+  try {
+    const query = z.object({ classId: objectId, sectionId: objectId, academicSessionId: objectId.optional(), from: z.string().date(), to: z.string().date() }).strict().refine((value) => value.to >= value.from, { path: ["to"], message: "End date must follow start date." }).parse(req.query);
+    const [slots, calendar] = await Promise.all([
+      TimetableSlot.find({ schoolId: req.user!.schoolId, classId: query.classId, $and: [{ $or: [{ sectionId: query.sectionId }, { sectionId: { $exists: false } }] }, ...(query.academicSessionId ? [{ $or: [{ academicSessionId: query.academicSessionId }, { academicSessionId: { $exists: false } }] }] : [])] }).populate({ path: "subjectId", select: "name", match: { schoolId: req.user!.schoolId } }).select("dayOfWeek periodNumber startTime endTime subjectId subjectName").sort({ dayOfWeek: 1, periodNumber: 1 }).lean(),
+      SchoolCalendar.find({ schoolId: req.user!.schoolId, date: { $gte: query.from, $lte: query.to } }).select("date kind title").lean(),
+    ]);
+    return sendSuccess(res, { slots, calendar }, "Existing class and subject timetable loaded; the source timetable was not changed.");
+  } catch (error) { next(error); }
+});
 router.get("/admit-cards/:examId", requireUserType(...allowedRoles), requirePermission("exams.view"), async (req, res, next) => {
   try {
     const params = z.object({ examId: objectId }).parse(req.params);
-      const query = z.object({ classId: objectId.optional(), sectionId: objectId.optional(), search: z.string().max(100).optional(), status: z.enum(["DRAFT", "PUBLISHED", "INELIGIBLE"]).optional(), page: z.coerce.number().int().min(1).optional(), pageSize: z.coerce.number().int().min(1).max(200).optional() }).parse(req.query);
+      const query = z.object({ categoryId: objectId.optional(), classId: objectId.optional(), sectionId: objectId.optional(), search: z.string().max(100).optional(), status: z.enum(["DRAFT", "PUBLISHED", "INELIGIBLE"]).optional(), page: z.coerce.number().int().min(1).optional(), pageSize: z.coerce.number().int().min(1).max(200).optional() }).parse(req.query);
     return sendSuccess(res, await admitCardDashboard(req.user!.schoolId!, params.examId, query));
   } catch (error) { next(error); }
 });
@@ -401,15 +444,23 @@ router.post("/admit-cards/:examId/publish", requireUserType(UserType.EXAM_STAFF,
   catch (error) { next(error); }
 });
 router.post("/admit-cards/:examId/regenerate", requireUserType(UserType.EXAM_STAFF, UserType.SCHOOL_ADMIN, UserType.SUPER_ADMIN), requirePermission("exams.manage"), async (req, res, next) => {
-  try { const params = z.object({ examId: objectId }).parse(req.params); const body = z.object({ cardIds: admitCardIds }).strict().parse(req.body); return sendSuccess(res, await regenerateAdmitCards(req.user!.schoolId!, params.examId, body.cardIds, req.user!.userId), "Selected cards regenerated as drafts."); }
+  try { const params = z.object({ examId: objectId }).parse(req.params); const body = z.object({ cardIds: admitCardIds }).strict().parse(req.body); return sendSuccess(res, await regenerateAdmitCards(req.user!.schoolId!, params.examId, body.cardIds, req.user!.userId), "Selected admit cards processed; review any failures."); }
   catch (error) { next(error); }
 });
 router.get("/admit-cards/:examId/pdf", requireUserType(...allowedRoles), requirePermission("exams.view"), async (req, res, next) => {
   try {
     const params = z.object({ examId: objectId }).parse(req.params);
-    const query = z.object({ cardIds: z.string().max(25000).optional(), classId: objectId.optional(), sectionId: objectId.optional(), print: z.enum(["1"]).optional() }).parse(req.query);
+    const query = z.object({ cardIds: z.string().max(25000).optional(), categoryId: objectId.optional(), classId: objectId.optional(), sectionId: objectId.optional(), status: z.enum(["DRAFT", "PUBLISHED", "INELIGIBLE"]).optional(), search: z.string().max(100).optional(), print: z.enum(["1"]).optional() }).parse(req.query);
     const cardIds = query.cardIds ? admitCardIds.parse(query.cardIds.split(",")) : undefined;
-    const result = await getAdminAdmitCardPdf(req.user!.schoolId!, params.examId, { cardIds, classId: query.classId, sectionId: query.sectionId });
+    const result = await getAdminAdmitCardPdf(req.user!.schoolId!, params.examId, { cardIds, categoryId: query.categoryId, classId: query.classId, sectionId: query.sectionId, status: query.status, search: query.search });
+    return sendSuccess(res, { file: result.file.toString("base64"), filename: result.filename });
+  } catch (error) { next(error); }
+});
+router.post("/admit-cards/:examId/pdf", requireUserType(...allowedRoles), requirePermission("exams.view"), async (req, res, next) => {
+  try {
+    const params = z.object({ examId: objectId }).parse(req.params);
+    const body = z.object({ cardIds: z.array(objectId).min(1).max(5000).optional(), categoryId: objectId.optional(), classId: objectId.optional(), sectionId: objectId.optional(), status: z.enum(["DRAFT", "PUBLISHED", "INELIGIBLE"]).optional(), search: z.string().max(100).optional() }).strict().parse(req.body || {});
+    const result = await getAdminAdmitCardPdf(req.user!.schoolId!, params.examId, body);
     return sendSuccess(res, { file: result.file.toString("base64"), filename: result.filename });
   } catch (error) { next(error); }
 });
@@ -711,7 +762,7 @@ router.put(
           .object({
             academicSessionId: objectId,
             classId: objectId,
-            method: z.enum(["WEIGHTED", "CUMULATIVE", "FINAL_ONLY"]),
+            method: z.enum(["WEIGHTED", "CUMULATIVE", "AVERAGE", "FINAL_ONLY"]),
             components: z
               .array(
                 z
@@ -724,6 +775,8 @@ router.put(
               .min(1)
               .max(12),
             absence: z.enum(["ZERO_FAIL", "INCOMPLETE"]),
+            passingMode: z.enum(["OVERALL", "SUBJECTS", "BOTH"]).default("SUBJECTS"),
+            passingPercentage: z.number().min(0).max(100).default(33),
             revision: z.number().int().min(0),
           })
           .strict()
@@ -756,13 +809,11 @@ router.put(
         },
       }).lean();
       if (
-        exams.length !== input.components.length ||
-        (input.method === "FINAL_ONLY" && exams[0]?.term !== "FINAL_TERM")
+        exams.length !== input.components.length
       )
         throw {
           statusCode: 400,
-          message:
-            "Select distinct assessments from this class/session. Final-only requires a final-term examination.",
+          message: "Select distinct examinations from this class and session.",
         };
       calculateAssessment({ ...input, requireAllSubjects: true }, [], [], []);
       const old: any = await AssessmentPolicy.findOne({
@@ -776,6 +827,17 @@ router.put(
           message: "Assessment policy changed. Reload before saving.",
         };
       const { revision, ...values } = input;
+      const update: any = {
+        $set: {
+          ...values,
+          updatedBy: req.user!.userId,
+          requireAllSubjects: true,
+          passingMode: input.passingMode,
+          passingPercentage: input.passingPercentage,
+        },
+        $inc: { revision: 1 },
+      };
+      if (old) update.$push = { history: { $each: [{ revision: old.revision, method: old.method, components: old.components, absence: old.absence, passingMode: old.passingMode || "SUBJECTS", passingPercentage: old.passingPercentage ?? 33, capturedAt: new Date(), changedBy: req.user!.userId }], $slice: -50 } };
       const policy = await AssessmentPolicy.findOneAndUpdate(
         {
           schoolId,
@@ -783,14 +845,7 @@ router.put(
           classId: input.classId,
           ...(old ? { revision } : {}),
         },
-        {
-          $set: {
-            ...values,
-            updatedBy: req.user!.userId,
-            requireAllSubjects: true,
-          },
-          $inc: { revision: 1 },
-        },
+        update,
         { upsert: !old, new: true, runValidators: true },
       );
       if (!policy)
@@ -810,6 +865,10 @@ router.put(
           method: input.method,
           revision: policy.revision,
           examIds: input.components.map((c) => c.examId),
+          components: input.components,
+          absence: input.absence,
+          passingMode: input.passingMode,
+          passingPercentage: input.passingPercentage,
         }),
       });
       return sendSuccess(

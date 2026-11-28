@@ -52,6 +52,7 @@ export const StudentCreateSchema = z.object({
   feeChangeReason: z.string().trim().max(500).optional(),
   feeStructureId: id.optional(),
   feeStructureTitle: z.string().trim().optional(),
+  scholarship: z.object({ percentage: z.coerce.number().min(0).max(100), eligibleComponents: z.array(z.enum(["tuitionFee", "admissionFee", "examFee", "transportFee", "libraryFee", "computerFee", "otherCharges"])).min(1).optional(), reason: z.string().trim().max(500).optional(), remarks: z.string().trim().max(2000).optional(), effectiveDate: date.optional() }).optional(),
   concessionType: z.enum(["FIXED", "PERCENTAGE"]).optional(),
   concessionValue: z.coerce.number().min(0).optional(),
   concessionReason: z.string().trim().optional(),
@@ -159,6 +160,7 @@ export const AdmissionAdmitSchema = z.object({
   feeChangeReason: z.string().trim().max(500).optional(),
   feeStructureId: id.optional(),
   feeStructureTitle: z.string().trim().optional(),
+  scholarship: z.object({ percentage: z.coerce.number().min(0).max(100), eligibleComponents: z.array(z.enum(["tuitionFee", "admissionFee", "examFee", "transportFee", "libraryFee", "computerFee", "otherCharges"])).min(1).optional(), reason: z.string().trim().max(500).optional(), remarks: z.string().trim().max(2000).optional(), effectiveDate: date.optional() }).optional(),
   concessionType: z.enum(["FIXED", "PERCENTAGE"]).optional(),
   concessionValue: z.coerce.number().min(0).optional(),
   concessionReason: z.string().trim().optional(),
@@ -354,6 +356,7 @@ export const StudentFeeStructureChangeSchema = z.object({
   effectiveDate: date.optional(),
   academicSession: z.string().trim().optional(),
   reason: z.string().trim().optional(),
+  scholarship: z.object({ percentage: z.coerce.number().min(0).max(100), eligibleComponents: z.array(z.enum(["tuitionFee", "admissionFee", "examFee", "transportFee", "libraryFee", "computerFee", "otherCharges"])).min(1).optional(), reason: z.string().trim().max(500).optional(), remarks: z.string().trim().max(2000).optional(), effectiveDate: date.optional() }).optional(),
   concessionType: z.enum(["FIXED", "PERCENTAGE"]).optional(),
   concessionValue: z.coerce.number().min(0).optional(),
   concessionReason: z.string().trim().optional(),
@@ -401,7 +404,8 @@ export const ExpenseSchema = z.object({
 export const ExamScheduleSchema = z
   .object({
     title: text("Exam title"),
-    term: z.enum(["MID_TERM", "FINAL_TERM"]).optional(),
+      examDefinitionId: id.optional(),
+    term: z.string().trim().max(60).optional(),
     academicSessionId: z.string().optional(),
     academicSessionName: z.string().optional(),
     classes: z.array(z.string()).min(1, "Select at least one class."),
@@ -474,6 +478,13 @@ export const GradingScaleSchema = z.object({
       }),
     )
     .min(1, "Add at least one grading rule."),
+}).superRefine((value, context) => {
+  const ordered = [...value.rules].sort((a, b) => a.minPercentage - b.minPercentage);
+  ordered.forEach((rule, index) => {
+    if (rule.minPercentage > rule.maxPercentage) context.addIssue({ code: z.ZodIssueCode.custom, path: ["rules", index, "maxPercentage"], message: "Maximum percentage must be at least the minimum." });
+    const previous = ordered[index - 1];
+    if (previous && rule.minPercentage <= previous.maxPercentage) context.addIssue({ code: z.ZodIssueCode.custom, path: ["rules", index, "minPercentage"], message: "Grading ranges cannot overlap." });
+  });
 });
 export const ProcessResultsSchema = z.object({ examId: id, classId: id });
 export const PublishResultsSchema = ProcessResultsSchema.extend({

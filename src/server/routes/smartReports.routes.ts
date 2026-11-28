@@ -130,6 +130,11 @@ const feeCollectionInput = z.object({
   toMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
 }).strict();
 const studentFeeDirectoryFilters = z.object({
+  academicSession: z.string().trim().max(100).default(""),
+  zeroFeeMode: z.enum(["INCLUDE", "GROUP", "EXCLUDE", "ONLY"]).default("INCLUDE"),
+  zeroFeeLabel: z.string().trim().min(1).max(100).default("Zero Fee Students"),
+  scholarshipFilter: z.enum(["ALL", "REGULAR", "SCHOLARSHIP", "PARTIAL", "FULL", "ZERO", "FREE_STRUCTURE", "NONE", "SPECIFIC"]).default("ALL"),
+  scholarshipPercentage: z.number().min(0).max(100).optional(),
   feeStructureIds: z.array(id).max(100).default([]),
   feeCategory: z.enum(["ALL", "FREE", "PAID", "UNASSIGNED"]).default("ALL"),
   classCategoryId: id.or(z.literal("")).default(""),
@@ -142,16 +147,55 @@ const studentFeeDirectoryFilters = z.object({
   sortBy: z.enum(["studentName", "studentId", "admissionNumber", "guardianName", "className", "sectionName", "categoryName", "feeStructureTitle", "originalFee", "concessionAmount", "effectiveMonthlyFee", "feeStatus", "studentStatus"]).default("studentName"),
   sortOrder: z.enum(["asc", "desc"]).default("asc"),
 }).strict();
+const scholarshipReportInput = studentFeeDirectoryFilters.extend({ reportType: z.enum(["STUDENTS", "SUMMARY", "FULL", "ZERO", "CLASS"]).default("STUDENTS"), format: z.enum(["preview", "xlsx", "pdf"]).default("preview") });
+router.post("/scholarships", handle(async (req, res) => {
+  requireFeeDirectory(req.user);
+  const { reportType, format, ...filters } = scholarshipReportInput.parse(req.body);
+  const report = await buildStudentFeeDirectory(req.user, { ...filters, scholarshipFilter: reportType === "CLASS" ? filters.scholarshipFilter : reportType === "ZERO" ? "ZERO" : reportType === "FULL" ? "FULL" : filters.scholarshipFilter === "ALL" ? "SCHOLARSHIP" : filters.scholarshipFilter }, true);
+  const school = await SchoolService.getSchoolProfile(req.user.schoolId!);
+  const zeroFeeLabel = String((school as any).zeroFeeReportLabel || "Zero Fee Students");
+  let rows = report.rows;
+  if (reportType === "SUMMARY" || reportType === "CLASS") {
+    const grouped = new Map<string, any>();
+    for (const row of rows) {
+      const key = reportType === "SUMMARY" ? `${row.scholarshipPercentage}%` : `${row.categoryName} / ${row.className} / ${row.sectionName}`;
+      const group = grouped.get(key) || { group: key, students: 0, scholarshipStudents: 0, partialScholarships: 0, fullScholarships: 0, zeroFeeStudents: 0, originalFee: 0, scholarshipDeduction: 0, effectiveMonthlyFee: 0 };
+      group.students++; if(row.scholarshipPercentage > 0) group.scholarshipStudents++; if(row.scholarshipPercentage > 0 && row.scholarshipPercentage < 100) group.partialScholarships++; if(row.scholarshipPercentage === 100) group.fullScholarships++; if(row.feeStatus === "FREE") group.zeroFeeStudents++; group.originalFee += row.originalFee || 0; group.scholarshipDeduction += row.scholarshipDeduction || 0; group.effectiveMonthlyFee += row.effectiveMonthlyFee || 0; grouped.set(key, group);
+    }
+    rows = [...grouped.values()];
+  }
+  const title = ({ STUDENTS: "Scholarship Students", SUMMARY: "Scholarship Summary", FULL: "100% Scholarship Students", ZERO: zeroFeeLabel, CLASS: "Class-wise Scholarships" })[reportType];
+  const columns = reportType === "SUMMARY" || reportType === "CLASS" ? ["group", "students", "scholarshipStudents", "partialScholarships", "fullScholarships", "zeroFeeStudents", "originalFee", "scholarshipDeduction", "effectiveMonthlyFee"] : ["studentName", "admissionNumber", "categoryName", "className", "sectionName", "feeStructureTitle", "originalFee", "scholarshipPercentage", "scholarshipDeduction", "effectiveMonthlyFee"];
+  await audit(req.user, "SCHOLARSHIP_REPORT", { reportType, format, total: report.total, filters });
+  if (format === "preview") return sendSuccess(res, { report: { ...report, rows, title, columns } });
+  const exports = await import("../services/reportExport.service");
+  const metadata = `Recurring monthly fees: ${report.month} · ${report.metadata.filterLabels} · Generated ${report.metadata.generatedAt}`;
+  const exportReport: any = { report: "scholarships", title, columns, rows, total: report.total, groups: [] };
+  const data = format === "xlsx" ? exports.workbookExport([exportReport], metadata) : await exports.pdfExport([exportReport], metadata, report.metadata.schoolName, { school });
+  res.set("Content-Type", format === "xlsx" ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "application/pdf");
+  res.set("Content-Disposition", `attachment; filename="Acadivo-Scholarships-${reportType}.${format}"`);
+  return res.send(data);
+}));
 const requireFeeDirectory = (user: AuthenticatedUser) => {
   if (!user.permissions?.includes("fees.view")) throw { statusCode: 403, message: "Fee report permission is required." };
 };
+router.post("/student-fee-directory/preferences", handle(async (req,res) => {
+  requireFeeDirectory(req.user);
+  if (req.user.userType !== "SCHOOL_ADMIN" || !req.user.permissions?.includes("fees.update")) throw {statusCode:403,message:"Only an authorized school administrator can change report defaults."};
+  const input=z.object({zeroFeeReportLabel:z.string().trim().min(1).max(100)}).strict().parse(req.body);
+  await mongoose.connection.db!.collection("schools").updateOne({_id:new mongoose.Types.ObjectId(req.user.schoolId)},{$set:input});
+  await audit(req.user,"ZERO_FEE_REPORT_PREFERENCE",input);
+  return sendSuccess(res,input);
+}));
 router.get("/student-fee-directory/options", handle(async (req, res) => {
   requireFeeDirectory(req.user);
   return sendSuccess(res, await studentFeeDirectoryOptions(req.user));
 }));
 router.post("/student-fee-directory/preview", handle(async (req, res) => {
   requireFeeDirectory(req.user);
-  const filters = studentFeeDirectoryFilters.parse(req.body) as StudentFeeDirectoryFilters;
+  const parsed = studentFeeDirectoryFilters.parse(req.body) as StudentFeeDirectoryFilters;
+  const school = await SchoolService.getSchoolProfile(req.user.schoolId!);
+  const filters = { ...parsed, zeroFeeLabel: String((school as any).zeroFeeReportLabel || parsed.zeroFeeLabel || "Zero Fee Students") };
   const report = await buildStudentFeeDirectory(req.user, filters);
   await audit(req.user, "STUDENT_FEE_DIRECTORY_PREVIEW", { filters, total: report.total });
   return sendSuccess(res, { report });
@@ -160,7 +204,8 @@ router.post("/student-fee-directory/export", handle(async (req, res) => {
   requireFeeDirectory(req.user);
   const input = z.object({ ...studentFeeDirectoryFilters.shape, format: z.enum(["xlsx", "pdf"]) }).strict().parse(req.body);
   const { format, ...rawFilters } = input;
-  const filters = rawFilters as StudentFeeDirectoryFilters;
+  const school = await SchoolService.getSchoolProfile(req.user.schoolId!);
+  const filters = { ...rawFilters, zeroFeeLabel: String((school as any).zeroFeeReportLabel || rawFilters.zeroFeeLabel || "Zero Fee Students") } as StudentFeeDirectoryFilters;
   const file = await exportStudentFeeDirectory(req.user, filters, format);
   await audit(req.user, "STUDENT_FEE_DIRECTORY_EXPORT", { filters, format });
   res.set("Content-Type", file.contentType);

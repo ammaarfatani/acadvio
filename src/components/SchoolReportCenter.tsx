@@ -347,7 +347,7 @@ export default function SchoolReportCenter({
       {!intelligence && user?.permissions?.includes("fees.view") && (
         <nav aria-label="Report type" className="flex flex-wrap gap-2 rounded-lg border border-zinc-200 bg-zinc-50 p-2">
           <button type="button" aria-current={!activeFeeDirectory ? "page" : undefined} onClick={() => setActiveFeeDirectory(false)} className={`rounded-md px-4 py-2.5 text-sm font-semibold ${!activeFeeDirectory ? "bg-white text-red-700 shadow-sm" : "text-zinc-600 hover:bg-white"}`}>Reports &amp; exports</button>
-          <button type="button" aria-current={activeFeeDirectory ? "page" : undefined} onClick={() => setActiveFeeDirectory(true)} className={`rounded-md px-4 py-2.5 text-sm font-semibold ${activeFeeDirectory ? "bg-white text-red-700 shadow-sm" : "text-zinc-600 hover:bg-white"}`}>Student directory · fee structure wise</button>
+          <button type="button" aria-current={activeFeeDirectory ? "page" : undefined} onClick={() => setActiveFeeDirectory(true)} className={`rounded-md px-4 py-2.5 text-sm font-semibold ${activeFeeDirectory ? "bg-white text-red-700 shadow-sm" : "text-zinc-600 hover:bg-white"}`}>Student Directory Reports</button>
         </nav>
       )}
       {activeFeeDirectory && !intelligence ? <StudentFeeDirectory /> : <>

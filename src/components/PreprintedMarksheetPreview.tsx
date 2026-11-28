@@ -23,7 +23,7 @@ export default function PreprintedMarksheetPreview({ settings, exams }: { settin
   const selected = exams.find(exam => exam._id === settings.exam);
   const sessionId = selected?.academicSessionId || exams[0]?.academicSessionId;
   const sessionExams = exams.filter(exam => !sessionId || exam.academicSessionId === sessionId);
-  const chosen = settings.exam === "annual" ? sessionExams.filter(exam => exam.term === "MID_TERM" || exam.term === "FINAL_TERM").slice(0, 4) : selected ? [selected] : sessionExams.slice(0, 4);
+  const chosen = settings.exam === "annual" ? sessionExams.slice(0, 4) : selected ? [selected] : sessionExams.slice(0, 4);
   const titles = chosen.length ? chosen.map(exam => exam.title) : ["No scheduled examinations"];
   const sessionName = selected?.academicSessionName || (chosen[0]?.academicSessionName) || "Select an examination to see its session";
   const examHeading = settings.exam === "annual" ? chosen.map(exam => exam.title).join(" / ") || "Annual Result" : selected?.title || chosen.map(exam => exam.title).join(" / ") || valueNames.examinationName;

@@ -12,6 +12,7 @@ import { configuredGrade } from "./assessmentMath";
 import mongoose from "mongoose";
 import {
   ExamSchedule,
+  ExamDefinition,
   GradingScale,
   MarksEntry,
   ProcessedResult,
@@ -158,18 +159,16 @@ export class ExamService {
         statusCode: 400,
         message: "Select an academic session belonging to this school.",
       };
+    const definition = data.examDefinitionId ? await ExamDefinition.findOne({ _id: data.examDefinitionId, schoolId, academicSessionId: session._id, status: "ACTIVE" }) : null;
+    if (data.examDefinitionId && !definition) throw { statusCode: 400, message: "Choose an active examination configured for the selected academic session." };
     const subjects = await Subject.find({
       schoolId,
       classId: { $in: classes.map((c) => c._id) },
     }).select("_id");
-    if (!subjects.length)
-      throw {
-        statusCode: 400,
-        message:
-          "Configure subjects for the selected classes before creating the exam.",
-      };
     data = {
       ...data,
+      title: String(data.title || definition?.name || "").trim(),
+      term: data.term || definition?.type || undefined,
       classes: classes.map((c) => String(c._id)),
       sections: sections.map((section) => String(section._id)),
       subjects: subjects.map((s) => String(s._id)),
@@ -181,7 +180,7 @@ export class ExamService {
       ...data,
       schoolId,
       academicSessionName: academicSessionName || "Current Session",
-      status: data.status || "SCHEDULED",
+      status: "DRAFT",
     });
 
     await AuditLog.create({
@@ -200,6 +199,13 @@ export class ExamService {
   static async finalizeExamSchedule(schoolId: string, examId: string, actorName: string) {
     const exam: any = await ExamSchedule.findOne({ _id: examId, schoolId });
     if (!exam) throw { statusCode: 404, message: "Examination not found." };
+      const subjectRows = await Subject.find({ schoolId, classId: { $in: exam.classes } }).select("classId").lean();
+      const configuredClasses = new Set(subjectRows.map((subject: any) => String(subject.classId)));
+      const missingClassIds = exam.classes.filter((id: string) => !configuredClasses.has(String(id)));
+      if (missingClassIds.length) {
+        const missingClasses: any[] = await ClassModel.find({ _id: { $in: missingClassIds }, schoolId }).select("name").lean();
+        throw { statusCode: 409, message: `Subjects are not configured for: ${missingClasses.map((item) => item.name).join(", ")}. Add the class subjects or remove those classes, then try finalizing again.`, details: { missingClasses } };
+      }
       const readiness = await examTimetableReadiness(schoolId, examId);
       if (!readiness.ready) throw { statusCode: 409, message: `Complete the examination timetable before finalizing. ${readiness.missing.length} paper(s) are missing.`, details: readiness };
       if (exam.status === "DRAFT") {

@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import { ExamService } from "../services/exam.service";
 import { SchoolAdminService } from "../services/schoolAdmin.service";
 import { sendSuccess } from "../utils/response.util";
+import { AuditLog } from "../models/auditLog.model";
 
 export class ExamController {
   // Dashboard Metrics
@@ -61,7 +62,18 @@ export class ExamController {
       if (!schoolId) throw { statusCode: 400, message: "No tenant context." };
 
       const { rules } = req.body;
+      const previous = await ExamService.getGradingScale(schoolId);
       const scale = await ExamService.updateGradingScale(schoolId, rules);
+      await AuditLog.create({
+        schoolId,
+        actorUserId: req.user!.userId,
+        actorEmail: req.user!.email,
+        actorRole: req.user!.userType,
+        action: "EXAM_GRADING_SCALE_UPDATED",
+        resource: "GradingScale",
+        entityId: String(scale._id),
+        details: JSON.stringify({ previousRules: previous.rules, rules }),
+      });
       return sendSuccess(res, scale, "Grading scale rules updated successfully.");
     } catch (error) {
       next(error);

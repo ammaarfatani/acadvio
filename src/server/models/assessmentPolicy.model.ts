@@ -11,7 +11,7 @@ const schema = new Schema(
     classId: { type: Schema.Types.ObjectId, ref: "ClassModel", required: true },
     method: {
       type: String,
-      enum: ["WEIGHTED", "CUMULATIVE", "FINAL_ONLY"],
+      enum: ["WEIGHTED", "CUMULATIVE", "AVERAGE", "FINAL_ONLY"],
       required: true,
     },
     components: [
@@ -30,6 +30,9 @@ const schema = new Schema(
       default: "ZERO_FAIL",
     },
     requireAllSubjects: { type: Boolean, default: true },
+    passingMode: { type: String, enum: ["OVERALL", "SUBJECTS", "BOTH"], default: "SUBJECTS" },
+    passingPercentage: { type: Number, min: 0, max: 100, default: 33 },
+    history: { type: [Schema.Types.Mixed], default: [] },
     revision: { type: Number, default: 1 },
     updatedBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
   },

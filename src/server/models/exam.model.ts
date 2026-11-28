@@ -3,8 +3,9 @@ import mongoose, { Schema, Document } from "mongoose";
 
 export interface IExamSchedule extends Document {
   schoolId: mongoose.Types.ObjectId;
+  examDefinitionId?: mongoose.Types.ObjectId;
   title: string;
-  term?: "MID_TERM" | "FINAL_TERM";
+  term?: string;
   academicSessionId?: mongoose.Types.ObjectId;
   academicSessionName?: string;
   classes: string[];
@@ -28,8 +29,9 @@ const ExamScheduleSchema = new Schema<IExamSchedule>(
       required: true,
       index: true,
     },
+    examDefinitionId: { type: Schema.Types.ObjectId, ref: "ExamDefinition", index: true },
     title: { type: String, required: true },
-    term: { type: String, enum: ["MID_TERM", "FINAL_TERM"] },
+    term: { type: String, trim: true, maxlength: 60 },
     academicSessionId: { type: Schema.Types.ObjectId, ref: "AcademicSession" },
     academicSessionName: { type: String },
     classes: [{ type: String }],
@@ -54,6 +56,33 @@ ExamScheduleSchema.plugin(branchScoped);
 export const ExamSchedule =
   mongoose.models.ExamSchedule ||
   mongoose.model<IExamSchedule>("ExamSchedule", ExamScheduleSchema);
+
+export interface IExamDefinition extends Document {
+  schoolId: mongoose.Types.ObjectId;
+  academicSessionId: mongoose.Types.ObjectId;
+  name: string;
+  shortName: string;
+  displayOrder: number;
+  type?: string;
+  defaultMaxMarks?: number;
+  status: "ACTIVE" | "INACTIVE";
+  createdAt: Date;
+  updatedAt: Date;
+}
+const ExamDefinitionSchema = new Schema<IExamDefinition>({
+  schoolId: { type: Schema.Types.ObjectId, ref: "School", required: true, index: true },
+  academicSessionId: { type: Schema.Types.ObjectId, ref: "AcademicSession", required: true, index: true },
+  name: { type: String, required: true, trim: true, maxlength: 100 },
+  shortName: { type: String, required: true, trim: true, maxlength: 30 },
+  displayOrder: { type: Number, required: true, min: 0, default: 0 },
+  type: { type: String, trim: true, maxlength: 60 },
+  defaultMaxMarks: { type: Number, min: 0, max: 10000 },
+  status: { type: String, enum: ["ACTIVE", "INACTIVE"], default: "ACTIVE", index: true },
+}, { timestamps: true });
+ExamDefinitionSchema.plugin(branchScoped);
+ExamDefinitionSchema.index({ schoolId: 1, branchId: 1, academicSessionId: 1, displayOrder: 1 });
+ExamDefinitionSchema.index({ schoolId: 1, branchId: 1, academicSessionId: 1, name: 1 }, { unique: true });
+export const ExamDefinition = mongoose.models.ExamDefinition || mongoose.model<IExamDefinition>("ExamDefinition", ExamDefinitionSchema);
 
 export interface IGradingScale extends Document {
   schoolId: mongoose.Types.ObjectId;

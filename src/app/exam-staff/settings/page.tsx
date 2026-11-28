@@ -1,2 +1,2 @@
-import { redirect } from "next/navigation";
-export default function LegacySettingsPage() { redirect("/exam-staff/profile"); }
+import ExamSettingsWorkspace from "@/components/ExamSettingsWorkspace";
+export default function ExamSettingsPage() { return <ExamSettingsWorkspace />; }

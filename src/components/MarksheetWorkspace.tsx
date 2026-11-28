@@ -31,8 +31,16 @@ export default function MarksheetWorkspace() {
     [policy, setPolicy] = useState<any>(null),
     [method, setMethod] = useState("CUMULATIVE"),
     [absence, setAbsence] = useState("ZERO_FAIL"),
+    [passingMode, setPassingMode] = useState("SUBJECTS"),
+    [passingPercentage, setPassingPercentage] = useState(33),
     [components, setComponents] = useState<Record<string, number>>({});
   const canManage = user?.permissions?.includes("exams.manage");
+  const movePolicyExam = (examId: string, direction: -1 | 1) => {
+    const orderedIds = Object.keys(components), current = orderedIds.indexOf(examId), target = current + direction;
+    if (current < 0 || target < 0 || target >= orderedIds.length) return;
+    [orderedIds[current], orderedIds[target]] = [orderedIds[target], orderedIds[current]];
+    setComponents(Object.fromEntries(orderedIds.map((id) => [id, components[id]])));
+  };
   const [printSettings, setPrintSettings] = useState(defaultMarksheetPrintSettings);
   useEffect(() => {
     let active = true;
@@ -80,6 +88,7 @@ export default function MarksheetWorkspace() {
       ),
     [exams, session, classId, classes],
   );
+  const orderedPolicyExams = [...Object.keys(components).map((id) => scopedExams.find((item) => item._id === id)).filter(Boolean), ...scopedExams.filter((item) => !(item._id in components))] as any[];
   useEffect(() => {
     if (!classId || !session) return;
     let live = true;
@@ -101,6 +110,8 @@ export default function MarksheetWorkspace() {
         if (p.data) {
           setMethod(p.data.method);
           setAbsence(p.data.absence);
+          setPassingMode(p.data.passingMode || "SUBJECTS");
+          setPassingPercentage(p.data.passingPercentage ?? 33);
           setComponents(
             Object.fromEntries(
               p.data.components.map((c: any) => [
@@ -172,13 +183,11 @@ export default function MarksheetWorkspace() {
         classId,
         method,
         absence,
+        passingMode,
+        passingPercentage,
         revision: policy?.revision || 0,
-        components: scopedExams
-          .filter((e) => e._id in components)
-          .sort(
-            (a, b) =>
-              new Date(a.startDate).getTime() - new Date(b.startDate).getTime(),
-          )
+        components: orderedPolicyExams
+          .filter((e) => e && e._id in components)
           .map((e) => ({
             examId: e._id,
             ...(method === "WEIGHTED" ? { weight: components[e._id] } : {}),
@@ -373,6 +382,7 @@ export default function MarksheetWorkspace() {
                 <option value="WEIGHTED">
                   Weighted normalized percentages
                 </option>
+                <option value="AVERAGE">Equal average of examination percentages</option>
                 <option value="FINAL_ONLY">Final examination only</option>
               </select>
             </label>
@@ -391,8 +401,12 @@ export default function MarksheetWorkspace() {
                 </option>
               </select>
             </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-sm">Passing rule<select className={input} value={passingMode} onChange={(event) => setPassingMode(event.target.value)}><option value="OVERALL">Overall percentage only</option><option value="SUBJECTS">Pass every subject</option><option value="BOTH">Overall and every subject</option></select></label>
+              {(passingMode === "OVERALL" || passingMode === "BOTH") && <label className="block text-sm">Overall passing percentage<input className={input} type="number" min="0" max="100" step="0.01" value={passingPercentage} onChange={(event) => setPassingPercentage(Number(event.target.value))}/></label>}
+            </div>
             <div className="space-y-3">
-              {scopedExams.map((e) => (
+              {orderedPolicyExams.map((e) => (
                 <div
                   key={e._id}
                   className="flex flex-wrap items-center gap-3 rounded border p-3"
@@ -430,6 +444,7 @@ export default function MarksheetWorkspace() {
                       />
                     </label>
                   )}
+                  {e._id in components && <div className="flex gap-1"><button type="button" aria-label={`Move ${e.title} earlier`} disabled={Object.keys(components).indexOf(e._id) === 0} className="rounded border px-2 py-1 text-xs disabled:opacity-40" onClick={() => movePolicyExam(e._id, -1)}>↑</button><button type="button" aria-label={`Move ${e.title} later`} disabled={Object.keys(components).indexOf(e._id) === Object.keys(components).length - 1} className="rounded border px-2 py-1 text-xs disabled:opacity-40" onClick={() => movePolicyExam(e._id, 1)}>↓</button></div>}
                 </div>
               ))}
             </div>
