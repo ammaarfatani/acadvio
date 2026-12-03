@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { FEE_BILLING_FREQUENCIES } from "../../lib/fee-frequency";
 
 const text = (label: string, min = 1) =>
   z
@@ -308,8 +309,41 @@ const feeAmounts = {
   lateFeeFineRate: amount.optional(),
   dueDateDay: z.coerce.number().int().min(1).max(31).optional(),
 };
+const feeBillingFrequency = z.enum(["MONTHLY", "QUARTERLY", "HALF_YEARLY", "ANNUALLY", "ONE_TIME", "PER_EXAMINATION", "CUSTOM_SCHEDULE"]);
+export const AnnualChargeAssignmentSchema = z.object({
+  academicSessionId: id,
+  feeStructureId: id,
+  feeComponentId: id,
+  studentIds: z.array(id).max(5000).optional(),
+  classIds: z.array(id).max(500).optional(),
+  sectionIds: z.array(id).max(2000).optional(),
+  categories: z.array(z.string().trim().min(1).max(100)).max(100).optional(),
+  dueDate: z.string().date().optional(),
+}).strict().superRefine((input, ctx) => {
+  for (const key of ["studentIds", "classIds", "sectionIds", "categories"] as const) {
+    const rows = input[key] || [];
+    if (new Set(rows).size !== rows.length) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: "Duplicate selection values are not allowed." });
+  }
+});
 export const FeeStructureSchema = z.object({
-  customCharges: z.array(z.object({ label: z.string().trim().min(1).max(60), amount })).max(12).optional(),
+  customCharges: z.array(z.object({
+    label: z.string().trim().min(1).max(60),
+    amount,
+    billingFrequency: feeBillingFrequency.default("MONTHLY"),
+    billingMonth: z.coerce.number().int().min(1).max(12).optional(),
+    billingMonths: z.array(z.coerce.number().int().min(1).max(12)).max(12).optional(),
+    componentType: z.enum(["LAB_FEE", "ANNUAL_CHARGE", "OTHER"]).default("OTHER"),
+  }).superRefine((charge, ctx) => {
+    if (["QUARTERLY", "HALF_YEARLY", "ANNUALLY"].includes(charge.billingFrequency) && !charge.billingMonth) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["billingMonth"], message: "Choose the first billing month for this schedule." });
+    }
+    if (["PER_EXAMINATION", "CUSTOM_SCHEDULE"].includes(charge.billingFrequency) && !charge.billingMonths?.length) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["billingMonths"], message: "Choose at least one billing month." });
+    }
+    if (new Set(charge.billingMonths || []).size !== (charge.billingMonths || []).length) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["billingMonths"], message: "Billing months must be unique." });
+    }
+  })).max(12).optional(),
   title: text("Fee structure title"),
   structureType: z.string().trim().optional(),
   isDefault: z.boolean().optional(),
@@ -379,8 +413,37 @@ export const CollectPaymentSchema = z.object({
   transactionReference: z.string().trim().max(160).optional(),
   paymentDate: z.string().date().optional(),
   challanId: id,
-  amountPKR: positive,
+      amountPKR: amount,
   paymentMethod: z.enum(["Cash", "Bank Transfer", "Online", "Cheque", "Other"]),
+});
+export const CollectMultiplePaymentSchema = z.object({
+  requestId: z.string().uuid(),
+  studentId: id,
+  paymentDate: z.string().date(),
+  paymentMethod: z.enum(["Cash", "Bank Transfer", "Online", "Cheque", "Other"]),
+  transactionReference: z.string().trim().max(160).optional(),
+  remarks: z.string().trim().max(500).optional(),
+  allocations: z.array(z.object({
+    challanId: id,
+      amountPKR: amount,
+      discountPKR: amount.optional(),
+      discountReason: z.string().trim().max(500).optional(),
+    adjustedLateFinePKR: z.number().min(0).optional(),
+    fineAdjustmentReason: z.string().trim().max(500).optional(),
+    components: z.array(z.object({ key: z.string().trim().min(1).max(80), label: z.string().trim().min(1).max(120), amountPKR: positive, feeComponentId: id.optional(), componentType: z.enum(["LAB_FEE", "ANNUAL_CHARGE", "OTHER"]).optional(), billingFrequency: z.enum(FEE_BILLING_FREQUENCIES).optional() }).strict()).max(30).optional(),
+  }).strict()).min(1).max(100).refine(rows => new Set(rows.map(row => row.challanId)).size === rows.length, "Select each fee obligation once."),
+}).strict().superRefine((body, ctx) => {
+  for (let i = 0; i < body.allocations.length; i++) {
+    const row = body.allocations[i];
+      if (row.components?.length && Math.abs(row.components.reduce((sum, item) => sum + item.amountPKR, 0) - row.amountPKR) > 0.01)
+      ctx.addIssue({ code: "custom", path: ["allocations", i, "components"], message: "Component allocations must equal the amount collected for that fee obligation." });
+      if (row.amountPKR <= 0 && Number(row.discountPKR || 0) <= 0 && row.adjustedLateFinePKR === undefined)
+        ctx.addIssue({ code: "custom", path: ["allocations", i, "amountPKR"], message: "Enter a payment or an authorized fee adjustment for this obligation." });
+    if (row.fineAdjustmentReason && !row.fineAdjustmentReason.trim())
+      ctx.addIssue({ code: "custom", path: ["allocations", i, "fineAdjustmentReason"], message: "Enter a reason for the late fine adjustment." });
+      if (Number(row.discountPKR || 0) > 0 && !row.discountReason?.trim())
+        ctx.addIssue({ code: "custom", path: ["allocations", i, "discountReason"], message: "A reason is required for a fee discount." });
+  }
 });
 export const VoidReasonSchema = z.object({ reason: text("Reason", 3) });
 export const ExpenseSchema = z.object({
@@ -397,9 +460,11 @@ export const ExpenseSchema = z.object({
   amountPKR: positive,
   expenseDate: date.optional(),
   description: z.string().optional(),
+  vendorName: z.string().trim().max(160).optional(),
   paymentMethod: z.enum(["Cash", "Bank Transfer", "Cheque", "Online", "Other"]),
   receiptRef: z.string().optional(),
-});
+}).strict();
+export const ExpenseUpdateSchema = ExpenseSchema.partial().strict().refine((value) => Object.keys(value).length > 0, "Provide at least one expense field to update.");
 
 export const ExamScheduleSchema = z
   .object({

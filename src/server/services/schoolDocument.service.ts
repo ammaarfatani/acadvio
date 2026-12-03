@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
-import { defaultChallanTemplate } from "../../lib/challan-template";
+import { defaultChallanTemplate, normalizeStoredChallanTemplate } from "../../lib/challan-template";
+import { defaultReceiptSettings } from "../../lib/challan-template";
 import { AuditLog } from "../models/auditLog.model";
 import { randomUUID, createHash } from "crypto";
 import { School } from "../models/school.model";
@@ -79,7 +80,9 @@ export async function documentSettings(schoolId: string) {
   if (!school) throw { statusCode: 404, message: "School not found." };
   return {
     revision: school.documentSettingsRevision || 0,
-    challanTemplate: school.documentSettings?.challanTemplate || defaultChallanTemplate(),
+    challanTemplate: normalizeStoredChallanTemplate(school.documentSettings?.challanTemplate || defaultChallanTemplate()),
+    paymentInstructions: school.bankDetails?.instructions || "",
+    receiptSettings: school.documentSettings?.receiptSettings || defaultReceiptSettings(),
     completedAt: school.documentSetupCompletedAt,
     branding: school.documentSettings?.branding || {},
     templates: Object.fromEntries(

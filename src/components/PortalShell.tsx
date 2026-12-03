@@ -16,9 +16,12 @@ import {
   Bell,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
+  GripVertical,
   LayoutGrid,
   LogOut,
   Menu,
+  Pin,
   Search,
   Settings,
   X,
@@ -33,6 +36,7 @@ import SchoolLogo from "./SchoolLogo";
 import { Presence, RouteMotion } from "./Motion";
 import AcadivoAssistant from "./AcadivoAssistant";
 import { AssistantLogo, useAssistantBrand } from "./AssistantBranding";
+import { pinnedNavigationId } from "@/lib/pinned-navigation";
 
 export default function PortalShell({
   role,
@@ -51,6 +55,12 @@ export default function PortalShell({
       ? "/" + user.school.slug + "/" + config.scoped
       : config.root;
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const [pinnedIds, setPinnedIds] = useState<string[]>([]);
+  const [pinsLoaded, setPinsLoaded] = useState(false);
+  const [pinsBusy, setPinsBusy] = useState(false);
+  const [pinsError, setPinsError] = useState("");
+  const [branchPreferenceScope, setBranchPreferenceScope] = useState("");
+  const touchPinDrag = useRef<{ id: string; y: number; moved: boolean } | null>(null);
   const parent = useOptionalParent();
   const parentChild = parent?.selected;
   const notificationEndpoint =
@@ -82,6 +92,9 @@ export default function PortalShell({
     }
   }, [drawer, assistant, passwordOpen]);
   const storageKey = "acadivo:nav:" + user?.id + ":" + role;
+  useEffect(() => {
+    setBranchPreferenceScope(sessionStorage.getItem("acadivo:branch") || "all");
+  }, [user?.id]);
   const billingOnly =
     role === "SCHOOL_ADMIN" &&
     (user?.school?.accountStatus === "DEACTIVATED" ||
@@ -132,6 +145,58 @@ export default function PortalShell({
         }),
       }));
   const links = groups.flatMap((group) => group.items);
+  const pinnedItems = pinnedIds
+    .map((id) => links.find((item) => pinnedNavigationId(role, item.path) === id))
+    .filter((item): item is (typeof links)[number] => !!item);
+  useEffect(() => {
+    if (!user?.id || !branchPreferenceScope) return;
+    let live = true;
+    setPinsLoaded(false);
+    setPinnedIds([]);
+    setPinsError("");
+    apiFetch("/workspace/pinned-pages")
+      .then((response) => {
+        if (live) {
+          setPinnedIds(Array.isArray(response.data?.items) ? response.data.items : []);
+          setPinsLoaded(true);
+          setPinsError("");
+        }
+      })
+      .catch((error: any) => {
+        if (live) {
+          setPinsLoaded(false);
+          setPinsError(error?.message || "Pinned pages could not be loaded. Reload to retry.");
+        }
+      });
+    return () => { live = false; };
+  }, [user?.id, role, branchPreferenceScope, user?.branchId, user?.school?._id, user?.school?.plan, user?.school?.status, user?.permissions, user?.features]);
+  async function savePinnedPages(next: string[]) {
+    if (pinsBusy) return;
+    const previous = pinnedIds;
+    setPinnedIds(next);
+    setPinsBusy(true);
+    setPinsError("");
+    try {
+      const response = await apiFetch("/workspace/pinned-pages", { method: "PUT", body: JSON.stringify({ items: next }) });
+      setPinnedIds(Array.isArray(response.data?.items) ? response.data.items : next);
+    } catch (error: any) {
+      setPinnedIds(previous);
+      setPinsError(error?.message || "Pinned pages could not be saved. Your previous order was restored.");
+    } finally { setPinsBusy(false); }
+  }
+  function movePinnedItem(sourceId: string, targetId: string) {
+    if (pinsBusy || sourceId === targetId) return;
+    const next = [...pinnedIds];
+    const sourceIndex = next.indexOf(sourceId), targetIndex = next.indexOf(targetId);
+    if (sourceIndex < 0 || targetIndex < 0) return;
+    next.splice(sourceIndex, 1);
+    next.splice(targetIndex, 0, sourceId);
+    void savePinnedPages(next);
+  }
+  function togglePinnedItem(id: string) {
+    if (pinsBusy) return;
+    void savePinnedPages(pinnedIds.includes(id) ? pinnedIds.filter((item) => item !== id) : [...pinnedIds, id]);
+  }
   const current =
     links
       .filter((item) => item.path && pathname.startsWith(base + item.path))
@@ -284,6 +349,33 @@ export default function PortalShell({
       }}
       className="ui-sidebar-nav min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4"
     >
+      {pinsLoaded && pinnedItems.length > 0 && (
+        <section aria-label="Pinned Pages" className="mb-5 border-b border-zinc-100 pb-3">
+          <h2 className="px-3 mb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-500">Pinned Pages</h2>
+          {pinnedItems.map((item, index) => {
+            const id = pinnedNavigationId(role, item.path);
+            const active = pathname === base + item.path.split("?")[0];
+            return (
+              <div key={id} data-pinned-id={id} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); event.stopPropagation(); movePinnedItem(event.dataTransfer.getData("text/plain"), id); }} className="group mb-0.5 flex items-center gap-1 rounded-md">
+                <button type="button" draggable={!pinsBusy} disabled={pinsBusy || pinnedItems.length < 2} title="Drag to reorder" aria-label={`Drag to reorder ${item.label}; use the move buttons for keyboard access`} className="touch-none cursor-grab rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:cursor-default" onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", id); }} onTouchStart={(event) => { touchPinDrag.current = { id, y: event.touches[0]?.clientY || 0, moved: false }; }} onTouchMove={(event) => { const drag = touchPinDrag.current; const touch = event.touches[0]; if (!drag || !touch || Math.abs(touch.clientY - drag.y) < 8) return; drag.moved = true; event.preventDefault(); }} onTouchEnd={(event) => { const drag = touchPinDrag.current; touchPinDrag.current = null; if (!drag?.moved) return; const touch = event.changedTouches[0]; const target = touch && document.elementFromPoint(touch.clientX, touch.clientY)?.closest<HTMLElement>("[data-pinned-id]"); if (target?.dataset.pinnedId) movePinnedItem(drag.id, target.dataset.pinnedId); }}>
+                  <GripVertical size={14} />
+                </button>
+                <Link href={base + item.path} aria-current={active ? "page" : undefined} className={"flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 py-2 text-[13px] font-medium transition-colors " + (active ? "bg-red-50 text-brand-600" : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950")}>
+                  <NavigationIcon label={item.label} />
+                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  {active && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand-600" />}
+                </Link>
+                <div className="flex shrink-0 items-center">
+                  <button type="button" disabled={pinsBusy || index === 0} title={`Move ${item.label} up`} aria-label={`Move ${item.label} up`} onClick={() => movePinnedItem(id, pinnedIds[index - 1])} className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:hidden md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"><ChevronUp size={13} /></button>
+                  <button type="button" disabled={pinsBusy || index === pinnedItems.length - 1} title={`Move ${item.label} down`} aria-label={`Move ${item.label} down`} onClick={() => movePinnedItem(id, pinnedIds[index + 1])} className="rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-800 disabled:hidden md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"><ChevronDown size={13} /></button>
+                  <button type="button" disabled={pinsBusy} title="Unpin page" aria-label={`Unpin ${item.label}`} aria-pressed="true" onClick={() => togglePinnedItem(id)} className="rounded p-1 text-brand-600 hover:bg-red-50 disabled:opacity-40"><Pin size={14} fill="currentColor" /></button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      )}
+      {pinsError && <p role="status" className="mb-3 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{pinsError}</p>}
       {groups.map(
         (group) =>
           group.items.length > 0 && (
@@ -292,25 +384,20 @@ export default function PortalShell({
                 {group.label}
               </h2>
               {group.items.map((item) => {
-                const active = pathname === base + item.path;
+                const active = pathname === base + item.path.split("?")[0];
+                const id = pinnedNavigationId(role, item.path);
+                const pinned = pinnedIds.includes(id);
                 return (
-                  <Link
-                    key={item.path}
-                    href={base + item.path}
-                    aria-current={active ? "page" : undefined}
-                    className={
-                      "mb-0.5 flex items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition-colors " +
-                      (active
-                        ? "bg-red-50 text-brand-600"
-                        : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950")
-                    }
-                  >
-                    <NavigationIcon label={item.label} />
-                    <span>{item.label}</span>
-                    {active && (
-                      <span className="ml-auto h-1.5 w-1.5 rounded-full bg-brand-600" />
-                    )}
-                  </Link>
+                  <div key={item.path} className="group mb-0.5 flex items-center gap-1 rounded-md">
+                    <Link href={base + item.path} aria-current={active ? "page" : undefined} className={"flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-3 py-2 text-[13px] font-medium transition-colors " + (active ? "bg-red-50 text-brand-600" : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950")}>
+                      <NavigationIcon label={item.label} />
+                      <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                      {active && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand-600" />}
+                    </Link>
+                    <button type="button" disabled={!pinsLoaded || pinsBusy} title={pinned ? "Unpin page" : "Pin page"} aria-label={`${pinned ? "Unpin" : "Pin"} ${item.label}`} aria-pressed={pinned} onClick={() => togglePinnedItem(id)} className={"shrink-0 rounded p-1.5 transition-colors hover:bg-red-50 disabled:opacity-40 " + (pinned ? "text-brand-600" : mobile ? "text-zinc-400" : "text-zinc-400 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100")}>
+                      <Pin size={14} fill={pinned ? "currentColor" : "none"} />
+                    </button>
+                  </div>
                 );
               })}
             </section>

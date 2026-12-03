@@ -28,10 +28,14 @@ import { validate } from "../middlewares/validate.middleware";
 import {
   FeeStructureSchema,
   CollectPaymentSchema,
+  CollectMultiplePaymentSchema,
   VoidReasonSchema,
   FeeBatchSchema,
   ExpenseSchema,
+  ExpenseUpdateSchema,
+  AnnualChargeAssignmentSchema,
 } from "../validators/domain.validator";
+import { AnnualChargeService } from "../services/annualCharge.service";
 
 const router = Router();
 
@@ -159,6 +163,21 @@ router.post(
   FinanceController.createFeeStructure,
 );
 
+router.get("/annual-charges", requireUserType(...allowedRoles), requirePermission("fees.view"), async (req, res, next) => {
+  try {
+    const query = z.object({ academicSessionId: objectId.optional(), paymentStatus: z.enum(["ALL", "NOT_DUE", "UNPAID", "PARTIAL", "PAID", "WAIVED", "OVERDUE", "ZERO_BALANCE"]).optional(), search: z.string().trim().max(100).optional(), skip: z.coerce.number().int().min(0).optional(), limit: z.coerce.number().int().min(1).max(200).optional() }).strict().parse(req.query);
+    return sendSuccess(res, await AnnualChargeService.list(req.user!.schoolId!, query), "Annual and one-time charges retrieved.");
+  } catch (error) { next(error); }
+});
+router.post("/annual-charges/preview", requireUserType(...allowedRoles), requirePermission("fees.view"), validate(AnnualChargeAssignmentSchema), async (req, res, next) => {
+  try { return sendSuccess(res, await AnnualChargeService.assign(req.user!.schoolId!, { ...req.body, previewOnly: true }, { id: req.user!.userId, name: req.user!.email || "Finance user" }), "Charge assignment preview prepared."); }
+  catch (error) { next(error); }
+});
+router.post("/annual-charges/assign", requireUserType(...allowedRoles), requirePermission("fees.update"), validate(AnnualChargeAssignmentSchema), async (req, res, next) => {
+  try { return sendSuccess(res, await AnnualChargeService.assign(req.user!.schoolId!, { ...req.body, previewOnly: false }, { id: req.user!.userId, name: req.user!.email || "Finance user" }), "Charge assignment completed.", 201); }
+  catch (error) { next(error); }
+});
+
 router.get(
   "/challan-candidates",
   requireUserType(UserType.FINANCE, UserType.SCHOOL_ADMIN),
@@ -205,7 +224,7 @@ router.get(
         ...(q.after ? { _id: { $gt: q.after } } : {}),
       })
         .select(
-          "name studentId admissionNumber rollNumber className sectionName photoUrl updatedAt",
+          "name studentId admissionNumber rollNumber classId className sectionId sectionName photoUrl updatedAt",
         )
         .sort({ _id: 1 })
         .limit(101)
@@ -251,7 +270,7 @@ router.get(
             ...snapshot,
             school: snapshot.school || printSchool,
             bank: snapshot.bank || snapshot.school?.bankDetails || printSchool.bankDetails,
-            challanTemplate: snapshot.challanTemplate || currentTemplate,
+            challanTemplate: currentTemplate,
           },
         };
       });
@@ -352,7 +371,7 @@ router.get(
       const schoolId = req.user!.schoolId;
       const [classes, sections, sessions] = await Promise.all([
         ClassModel.find({ schoolId })
-          .select("name")
+          .select("name classCategoryId classCategoryName")
           .sort({ numericLevel: 1, name: 1 })
           .lean(),
         SectionModel.find({ schoolId }).select("name classId").lean(),
@@ -477,6 +496,9 @@ router.get(
   requireUserType(...allowedRoles),
   FinanceController.getChallans,
 );
+const ChallanDirectoryFilterSchema=z.object({academicSession:z.string().trim().max(100).optional(),month:z.union([z.literal("ALL"),z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/)]).optional(),classCategoryId:z.union([z.literal("ALL"),objectId]).optional(),classId:z.union([z.literal("ALL"),objectId]).optional(),sectionId:z.union([z.literal("ALL"),objectId]).optional(),status:z.enum(["ALL","PAID","UNPAID","PARTIALLY_PAID","OVERDUE","FREE_ZERO_PAYABLE","CANCELLED"]).optional(),search:z.string().trim().max(100).optional(),skip:z.coerce.number().int().min(0).optional(),limit:z.coerce.number().int().min(1).max(100).optional()}).strict();
+router.get("/challans/directory",requireUserType(...allowedRoles),requirePermission("fees.view"),async(req,res,next)=>{try{const filter=ChallanDirectoryFilterSchema.parse(req.query);return sendSuccess(res,await FinanceService.getChallanDirectory(req.user!.schoolId!,filter));}catch(error){next(error);}});
+router.get("/challans/directory/ids",requireUserType(...allowedRoles),requirePermission("fees.view"),async(req,res,next)=>{try{const filter=ChallanDirectoryFilterSchema.omit({skip:true,limit:true}).parse(req.query);return sendSuccess(res,await FinanceService.getChallanDirectoryIds(req.user!.schoolId!,filter));}catch(error){next(error);}});
 router.get(
   "/challans/:challanId/pdf",
   requireUserType(...allowedRoles),
@@ -506,6 +528,18 @@ router.get(
   requirePermission("fees.view"),
   FinanceController.getStudentLedger,
 );
+
+router.get("/collection-directory", requireUserType(...allowedRoles), requirePermission("fees.view"), async (req, res, next) => {
+  try {
+    const query = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/), academicSessionId: objectId, classCategoryId: objectId.optional(), classId: objectId.optional(), sectionId: objectId.optional(), status: z.string().max(40).optional(), search: z.string().max(100).optional(), skip: z.coerce.number().int().min(0).optional(), limit: z.coerce.number().int().min(1).max(200).optional() }).strict().parse(req.query);
+    return sendSuccess(res, await FinanceService.getCollectionDirectory(req.user!.schoolId!, query));
+  } catch (error) { next(error); }
+});
+router.get("/collection-obligations/:studentId", requireUserType(...allowedRoles), requirePermission("fees.view"), async (req, res, next) => {
+  try { return sendSuccess(res, await FinanceService.getCollectionObligations(req.user!.schoolId!, objectId.parse(req.params.studentId))); }
+  catch (error) { next(error); }
+});
+router.post("/collect-multiple", requireUserType(...allowedRoles), requirePermission("fees.collect"), validate(CollectMultiplePaymentSchema), FinanceController.collectMultiplePayments);
 
 router.get(
   "/payments/:id/receipt",
@@ -544,6 +578,7 @@ router.post(
 );
 
 // Bulk Challan Generation
+router.post("/preview-batch", requireUserType(...allowedRoles), requirePermission("fees.view"), validate(FeeBatchSchema), FinanceController.previewBulkChallans);
 router.post(
   "/generate-batch",
   requireUserType(...allowedRoles),
@@ -556,14 +591,21 @@ router.post(
 router.get(
   "/expenses",
   requireUserType(...allowedRoles),
+  requirePermission("fees.view"),
   FinanceController.getExpenses,
 );
+router.get("/expenses/report", requireUserType(...allowedRoles), requirePermission("fees.view"), FinanceController.exportExpenses);
+router.get("/expenses/:expenseId/attachment", requireUserType(...allowedRoles), requirePermission("fees.view"), FinanceController.getExpenseAttachment);
+router.put("/expenses/:expenseId/attachment", requireUserType(...allowedRoles), requirePermission("fees.update"), validate(z.object({filename:z.string().trim().min(1).max(180),mime:z.enum(["application/pdf","image/jpeg","image/png","image/webp"]),data:z.string().max(7_100_000)}).strict()), FinanceController.saveExpenseAttachment);
+router.delete("/expenses/:expenseId/attachment", requireUserType(...allowedRoles), requirePermission("fees.delete"), FinanceController.deleteExpenseAttachment);
 router.post(
   "/expenses",
   requireUserType(...allowedRoles),
+  requirePermission("fees.update"),
   validate(ExpenseSchema),
   FinanceController.createExpense,
 );
+router.put("/expenses/:expenseId", requireUserType(...allowedRoles), requirePermission("fees.update"), validate(ExpenseUpdateSchema), FinanceController.updateExpense);
 router.post(
   "/expenses/:expenseId/void",
   requireUserType(...allowedRoles),

@@ -10,6 +10,8 @@
 .ui-record-scroll>table:is(.table-fixed,.family-week-grid){table-layout:fixed}
 .ui-record-scroll>table :is(th,td){white-space:nowrap;word-break:normal;overflow-wrap:normal;min-width:96px}
 .ui-record-scroll>table :is(th,td):first-child{min-width:148px}
+.ui-record-scroll>table.finance-challan-table{width:max(100%,1720px);min-width:1720px;max-width:none;table-layout:fixed;white-space:normal}
+.ui-record-scroll>table.finance-challan-table :is(th,td):first-child{width:48px;min-width:48px;max-width:48px}
 .ui-record-scroll>table td :is(.flex,.inline-flex){flex-wrap:nowrap}
 .ui-record-scroll>table td button{white-space:nowrap;flex-shrink:0}
 .ui-record-scroll .ui-table-actions{display:flex;align-items:center;gap:8px;flex-wrap:nowrap}

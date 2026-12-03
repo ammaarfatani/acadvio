@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { financeApi } from "@/lib/financeApi";
+import { FinanceMetricCard } from "@/components/FinanceMetricCard";
 const formatPKR = (amount: number) => Number(amount || 0).toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export default function FinanceDashboardPage() {
@@ -129,60 +130,13 @@ export default function FinanceDashboardPage() {
       )}
 
       {/* KPI Cards Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        <div className="bg-white border border-zinc-200 p-4 rounded-xl shadow-xs">
-          <span className="text-[10px] font-semibold text-zinc-500 uppercase block">
-            Today&#39;s Collection
-          </span>
-          <p className="text-lg font-black text-zinc-950 mt-1 font-mono">
-            PKR {formatPKR(metrics.todayCollectionPKR)}
-          </p>
-        </div>
-
-        <div className="bg-white border border-zinc-200 p-4 rounded-xl shadow-xs">
-          <span className="text-[10px] font-semibold text-zinc-500 uppercase block">
-            Monthly Collection
-          </span>
-          <p className="text-lg font-black text-zinc-950 mt-1 font-mono">
-            PKR {formatPKR(metrics.monthlyCollectionPKR)}
-          </p>
-        </div>
-
-        <div className="bg-white border border-zinc-200 p-4 rounded-xl shadow-xs">
-          <span className="text-[10px] font-semibold text-zinc-500 uppercase block">
-            Pending Dues
-          </span>
-          <p className="text-lg font-black text-amber-600 mt-1 font-mono">
-            PKR {formatPKR(metrics.pendingFeesPKR)}
-          </p>
-        </div>
-
-        <div className="bg-white border border-zinc-200 p-4 rounded-xl shadow-xs">
-          <span className="text-[10px] font-semibold text-zinc-500 uppercase block">
-            Overdue Fees
-          </span>
-          <p className="text-lg font-black text-red-600 mt-1 font-mono">
-            PKR {formatPKR(metrics.overdueFeesPKR)}
-          </p>
-        </div>
-
-        <div className="bg-white border border-zinc-200 p-4 rounded-xl shadow-xs">
-          <span className="text-[10px] font-semibold text-zinc-500 uppercase block">
-            Total Expenses
-          </span>
-          <p className="text-lg font-black text-red-700 mt-1 font-mono">
-            PKR {formatPKR(metrics.totalExpensesPKR)}
-          </p>
-        </div>
-
-        <div className="bg-zinc-900 border border-zinc-800 text-white p-4 rounded-xl shadow-xs">
-          <span className="text-[10px] font-bold text-zinc-400 uppercase block">
-            Net Balance
-          </span>
-          <p className="text-lg font-black text-red-400 mt-1 font-mono">
-            PKR {formatPKR(metrics.netCollectionPKR)}
-          </p>
-        </div>
+      <div className="finance-metric-grid">
+        <FinanceMetricCard label="Today’s collection" value={loading ? "Loading…" : error && !data ? "Unavailable" : `PKR ${formatPKR(metrics.todayCollectionPKR)}`} icon={DollarSign} tone="positive" />
+        <FinanceMetricCard label="Monthly collection" value={loading ? "Loading…" : error && !data ? "Unavailable" : `PKR ${formatPKR(metrics.monthlyCollectionPKR)}`} icon={CreditCard} tone="positive" />
+        <FinanceMetricCard label="Pending dues" value={loading ? "Loading…" : error && !data ? "Unavailable" : `PKR ${formatPKR(metrics.pendingFeesPKR)}`} icon={FileSpreadsheet} tone="warning" />
+        <FinanceMetricCard label="Overdue fees" value={loading ? "Loading…" : error && !data ? "Unavailable" : `PKR ${formatPKR(metrics.overdueFeesPKR)}`} icon={ShieldCheck} tone="danger" />
+        <FinanceMetricCard label="Total expenses" value={loading ? "Loading…" : error && !data ? "Unavailable" : `PKR ${formatPKR(metrics.totalExpensesPKR)}`} icon={BarChart} tone="neutral" />
+        <FinanceMetricCard label="Net balance" value={loading ? "Loading…" : error && !data ? "Unavailable" : `PKR ${formatPKR(metrics.netCollectionPKR)}`} icon={PieChart} tone="brand" />
       </div>
 
       {/* Visual Charts & Category Breakdown */}

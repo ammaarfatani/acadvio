@@ -22,6 +22,7 @@ export interface IUser extends Document {
   resetPasswordToken?: string;
   resetPasswordExpires?: Date;
   refreshTokenHash?: string;
+  navigationPreferences?: Map<string, string[]>;
   lastLogin?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -50,6 +51,7 @@ const UserSchema = new Schema<IUser>(
     resetPasswordToken: { type: String, select: false },
     resetPasswordExpires: { type: Date, select: false },
     refreshTokenHash: { type: String, select: false },
+    navigationPreferences: { type: Map, of: [String], default: () => new Map(), select: false },
     lastLogin: { type: Date },
   },
   { timestamps: true }

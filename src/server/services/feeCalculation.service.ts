@@ -1,4 +1,5 @@
 import { calculateScholarship, ScholarshipPolicy } from "./scholarshipCalculation.service";
+import { isFeeComponentDue, ScheduledFeeComponent } from "../../lib/fee-frequency";
 
 
 const schoolDayEnd = (value: Date) => new Date(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi", year: "numeric", month: "2-digit", day: "2-digit" }).format(value) + "T23:59:59.999+05:00");
@@ -34,7 +35,7 @@ export interface FeeCalculationInput {
     transportFee?: number;
     libraryFee?: number;
     computerFee?: number;
-    customCharges?: Array<{ label: string; amount: number }>;
+    customCharges?: Array<ScheduledFeeComponent & { label: string }>;
     otherCharges?: number;
     defaultDiscount?: number;
     lateFeeFineRate?: number;
@@ -97,7 +98,7 @@ export interface FeeCalculationResult {
     transportFee: number;
     libraryFee: number;
     computerFee: number;
-    customCharges?: Array<{ label: string; amount: number }>;
+    customCharges?: Array<ScheduledFeeComponent & { label: string }>;
     otherCharges: number;
     arrears: number;
     lateFeeFine: number;
@@ -137,7 +138,7 @@ export class FeeCalculationService {
     const transportFee = Number(structure.transportFee || 0);
     const libraryFee = Number(structure.libraryFee || 0);
     const computerFee = Number(structure.computerFee || 0);
-    const customCharges = structure.customCharges || [];
+    const customCharges = (structure.customCharges || []).filter((charge) => isFeeComponentDue(charge, month, isFirstChallanForStudent));
     const customTotal = customCharges.reduce((n, c) => n + Number(c.amount || 0), 0);
     const otherCharges = Number(structure.otherCharges || 0);
     let standardDiscount = Math.min(admissionFee + baseTuitionFee + examFee + transportFee + libraryFee + computerFee + otherCharges + customTotal, Number(structure.defaultDiscount || 0));
@@ -290,7 +291,7 @@ export class FeeCalculationService {
         libraryFee,
         computerFee,
         otherCharges,
-        customCharges,
+        customCharges: customCharges.map((charge: any) => ({ label: charge.label, amount: charge.amount, feeComponentId: charge._id, billingFrequency: charge.billingFrequency, componentType: charge.componentType })),
         arrears: previousBalance > 0 ? previousBalance : 0,
         lateFeeFine: 0,
         discount: standardDiscount + concessionAmount,
@@ -310,10 +311,10 @@ export class FeeCalculationService {
     };
   }
 
-  static applyPayment(challan: any, amount: number, at = new Date()) {
+  static applyPayment(challan: any, amount: number, at = new Date(), options: { allowEarlyDiscount?: boolean } = {}) {
     const current = this.evaluateCurrentPayable(challan, at);
     if (!(amount > 0) || amount > current.payableAmount) throw { statusCode: 400, message: "Payment cannot exceed the date-specific remaining balance." };
-    const discount = current.earlyDiscountApplied && amount === current.payableAmount ? Math.min(Number(challan.earlyPaymentDiscount || 0), Number(challan.remainingAmountPKR)) : 0;
+    const discount = options.allowEarlyDiscount !== false && current.earlyDiscountApplied && amount === current.payableAmount ? Math.min(Number(challan.earlyPaymentDiscount || 0), Number(challan.remainingAmountPKR)) : 0;
     const fine = Math.max(0, current.lateFineApplied - Number(challan.feeBreakdown?.lateFeeFine || 0));
     if (challan.issuedTotalPKR === undefined) challan.issuedTotalPKR = challan.totalAmountPKR;
     if (discount) { challan.earlyDiscountAppliedAt = at; challan.appliedEarlyDiscountPKR = discount; }
@@ -347,7 +348,7 @@ export class FeeCalculationService {
       const deadline = schoolDayEnd(new Date(challan.earlyPaymentDeadline));
       // End of early deadline day
 
-      if (evalTime <= deadline.getTime() && Number(challan.paidAmountPKR || 0) === 0 && !challan.earlyDiscountAppliedAt) {
+      if (evalTime <= deadline.getTime() && Number(challan.paidAmountPKR || 0) === 0 && !challan.earlyDiscountAppliedAt && Number(challan.approvedDiscountPKR || 0) === 0) {
         return {
           payableAmount: money(Math.max(0, remaining - Math.min(remaining, Number(challan.earlyPaymentDiscount || 0)))),
           earlyDiscountApplied: true,
@@ -405,11 +406,22 @@ export class FeeCalculationService {
       lateFine = Math.max(0, Number(challan.lateFeeFinePolicy?.amount ?? challan.lateFeePolicyAmount ?? 0));
     }
 
+    // A challan can already contain a fine recorded by an earlier policy or
+    // legacy collection. Keep that stored amount payable even when its current
+    // policy is disabled or unavailable; otherwise it disappears from the
+    // live balance calculation.
+    const approvedFineWaiverPKR = Number(challan.approvedFineWaiverPKR ?? (challan.feeAdjustments || []).filter((row:any) => row.type === "FINE_WAIVER").reduce((sum:number,row:any)=>sum+Number(row.amountPKR||0),0));
+    if (!challan.lateFineWaivedAt && !challan.lateFineWaived) {
+      // The approved waiver has already reduced the stored balance, so restore
+      // it while resolving the gross fine, then subtract it exactly once below.
+      lateFine = Math.max(lateFine, Number(challan.feeBreakdown?.lateFeeFine || 0) + approvedFineWaiverPKR);
+    }
+    const effectiveLateFine = money(Math.max(0, lateFine - approvedFineWaiverPKR));
     return {
-      payableAmount: money(remaining + Math.max(0, lateFine - Number(challan.feeBreakdown?.lateFeeFine || 0))),
+      payableAmount: money(Math.max(0, remaining + effectiveLateFine - Number(challan.feeBreakdown?.lateFeeFine || 0))),
       earlyDiscountApplied: false,
-      lateFineApplied: lateFine,
-      statusLabel: lateFine > 0 ? "LATE_FINE_APPLIED" : "OVERDUE",
+      lateFineApplied: effectiveLateFine,
+      statusLabel: effectiveLateFine > 0 ? "LATE_FINE_APPLIED" : "OVERDUE",
     };
   }
 }

@@ -1,5 +1,5 @@
 import {studentLookup} from "../services/studentLookup.service";
-import { challanTemplateSchema } from "../../lib/challan-template";
+import { challanTemplateSchema, defaultReceiptSettings, receiptSettingsSchema } from "../../lib/challan-template";
 import { marksheetPrintSettingsSchema } from "../../lib/marksheet-print-settings";
 import { readMarksheetPrintSettings } from "../services/marksheetPrintSettings.service";
 import { preprintedMarksheetPdf, sampleMarksheet } from "../services/preprintedMarksheetPdf.service";
@@ -171,21 +171,45 @@ router.get(
     }
   },
 );
-router.post("/challan-preview", requireExactUserType(UserType.SCHOOL_ADMIN), requirePermission("settings.update"), async (req, res, next) => {
+const feeSettingsRoles = [UserType.SCHOOL_ADMIN, UserType.FINANCE] as const;
+router.get("/fee-settings", requireExactUserType(...feeSettingsRoles), requirePermission("fees.view"), async (req, res, next) => {
+  try { const settings = await documentSettings(req.user!.schoolId!); return sendSuccess(res, { revision: settings.revision, challanTemplate: settings.challanTemplate, receiptSettings: settings.receiptSettings, paymentInstructions: settings.paymentInstructions }); }
+  catch (error) { next(error); }
+});
+router.put("/fee-settings", requireExactUserType(...feeSettingsRoles), requirePermission("fees.update"), async (req, res, next) => {
+  try {
+    const input = z.object({ revision: z.number().int().nonnegative(), challanTemplate: challanTemplateSchema, receiptSettings: receiptSettingsSchema, paymentInstructions: z.string().trim().max(2000) }).strict().parse(req.body);
+    if (!req.user!.isOrganizationOwner && req.user!.branchId !== req.user!.schoolId) throw { statusCode: 403, message: "Only the school administrator or main finance account can update school-wide Fee Settings." };
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        const updated = await School.findOneAndUpdate({ _id: req.user!.schoolId, $or: [{ documentSettingsRevision: input.revision }, ...(input.revision === 0 ? [{ documentSettingsRevision: { $exists: false } }] : [])] }, { $set: { "documentSettings.challanTemplate": input.challanTemplate, "documentSettings.receiptSettings": input.receiptSettings, "bankDetails.instructions": input.paymentInstructions }, $inc: { documentSettingsRevision: 1 } }, { new: true, session });
+        if (!updated) throw { statusCode: 409, message: "Fee Settings changed in another session. Reload before saving." };
+        await AuditLog.create([{ schoolId: req.user!.schoolId, organizationId: req.user!.schoolId, branchId: req.user!.schoolId, actorUserId: req.user!.userId, actorEmail: req.user!.email, actorRole: req.user!.userType, action: "SCHOOL_DOCUMENT_TEMPLATES_UPDATED", resource: "School", entityId: req.user!.schoolId, details: "Updated active challan and receipt designs, copy layout, payment instructions and print settings." }], { session });
+      });
+    } finally { await session.endSession(); }
+    const saved = await documentSettings(req.user!.schoolId!);
+    return sendSuccess(res, { revision: saved.revision, challanTemplate: saved.challanTemplate, receiptSettings: saved.receiptSettings, paymentInstructions: saved.paymentInstructions }, "School document templates saved.");
+  } catch (error) { next(error); }
+});
+router.post("/challan-preview", requireExactUserType(...feeSettingsRoles), requirePermission("fees.view"), async (req, res, next) => {
   try {
     const template = challanTemplateSchema.parse(req.body);
     const school = await SchoolService.getSchoolProfile(req.user!.schoolId!);
-    const pdf = await ChallanPdfService.generateStudentChallanPdf(req.user!.schoolId!, {
-      challanNumber: "PREVIEW-001", studentName: "Sample Student", fatherName: "Sample Guardian",
-      admissionNumber: "SAMPLE-001", rollNumber: "14", className: "Class 2", sectionName: "A",
+    const capacity = template.copiesPerPage;
+    const studentCount = Math.max(1, Math.floor(capacity / template.copyLabels.length));
+    const samples = Array.from({ length: studentCount }, (_, index) => ({
+      challanNumber: `PREVIEW-${String(index + 1).padStart(3, "0")}`, studentName: `Sample Student ${index + 1}`, fatherName: "Sample Guardian",
+      admissionNumber: `SAMPLE-00${index + 1}`, rollNumber: String(14 + index), className: "Class 2", sectionName: "A",
       academicSession: "Sample session", month: "November 2026", createdAt: "2026-11-01", dueDate: "2026-11-20",
       feeStructureTitle: "Sample Basic Fee", totalAmountPKR: 3500, remainingAmountPKR: 3500,
-      status: "PREVIEW", feeBreakdown: { tuitionFee: 3500 }, documentSnapshot: { school },
-    }, { template });
+      status: "PREVIEW", feeBreakdown: { tuitionFee: 3500, examFee: 200 }, documentSnapshot: { school },
+    }));
+    const report = await ChallanPdfService.generateClassChallanBatchPdfReport(req.user!.schoolId!, samples, { template });
     return sendSuccess(res, {
-      file: pdf.toString("base64"), mime: "application/pdf", template,
+      file: report.pdf.toString("base64"), mime: "application/pdf", template, failures: report.failures, renderedChallanIds: report.renderedChallanIds,
       challan: {
-        challanNumber: "PREVIEW-001", studentName: "Sample Student", fatherName: "Sample Guardian",
+        challanNumber: "PREVIEW-001", studentName: "Sample Student 1", fatherName: "Sample Guardian",
         admissionNumber: "SAMPLE-001", rollNumber: "14", className: "Class 2", sectionName: "A",
         academicSession: "Sample session", month: "2026-11", createdAt: "2026-11-01", dueDate: "2026-11-20",
         feeStructureTitle: "Sample Basic Fee", totalAmountPKR: 3500, paidAmountPKR: 0, remainingAmountPKR: 3500,

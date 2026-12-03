@@ -76,7 +76,8 @@ export function FeeDocument({
     return null;
   const snapshot = payment?.documentSnapshot || challan.documentSnapshot,
     school = { ...snapshot?.school, ...config.branding, ...schoolBranding },
-    bank = !payment && snapshot?.bank;
+    bank = !payment && snapshot?.bank,
+    receiptSettings = snapshot?.receiptSettings || { copyLabels: ["PAYER COPY", "SCHOOL COPY"], footer: "Thank you for your payment.", showGuardian: true, showClass: true, showPaymentMethod: true, showCollector: true, showSignatures: false, orientation: "portrait", pageSize: "A4", rows: 2, columns: 1 };
   const student = snapshot?.student || payment?.studentId || challan;
   const rows = Object.entries(
     snapshot?.feeBreakdown || challan.feeBreakdown || {},
@@ -84,16 +85,19 @@ export function FeeDocument({
     ([key, value]) =>
       !["discount", "scholarship"].includes(key) && Number(value) > 0,
   );
+  const receiptCopies: string[] = payment ? (Array.isArray(receiptSettings.copyLabels) && receiptSettings.copyLabels.length ? receiptSettings.copyLabels : ["PAYER COPY"]) : [""];
   return (
-    <article
+    <div className={payment ? "fee-receipt-copies" : undefined} style={payment ? {display:"grid",gridTemplateColumns:`repeat(${Math.max(1,Number(receiptSettings.columns)||1)},minmax(0,1fr))`,gap:"8mm"} : undefined} data-receipt-layout={payment ? `${receiptSettings.pageSize}-${receiptSettings.orientation}-${receiptSettings.rows}x${receiptSettings.columns}` : undefined}>
+    {receiptCopies.map((copyLabel, copyIndex) => <article key={copyIndex}
       className={`school-document sd-existing sd-${config.style.family} sd-font-${config.style.font}`}
       data-document-ready={!config.loading}
       data-document-error={config.error || undefined}
-      data-page-size={config.style.pageSize}
+      data-page-size={payment ? receiptSettings.pageSize || config.style.pageSize : config.style.pageSize}
       data-page-margin={config.style.margin}
-      data-page-orientation={config.style.orientation}
+      data-page-orientation={payment ? receiptSettings.orientation || config.style.orientation : config.style.orientation}
       style={documentStyleVariables(config.style) as CSSProperties}
     >
+      {payment && <p className="text-center text-xs font-semibold tracking-wide">{copyLabel}</p>}
       <DocumentHeader
         school={school}
         title={payment ? "Payment receipt" : "Fee challan"}
@@ -124,12 +128,12 @@ export function FeeDocument({
               challan.admissionNumber ||
               "Not recorded",
           ],
-          [
+          ...(!payment || receiptSettings.showClass !== false ? [[
             "Class / section",
             [payment?.className || challan.className, student.sectionName]
               .filter(Boolean)
               .join(" / "),
-          ],
+          ]] : []),
           ["Roll number", payment?.rollNumber || challan.rollNumber],
           ...(!payment && Number(challan.previousBalance) > 0
             ? [
@@ -139,21 +143,20 @@ export function FeeDocument({
                 ],
               ]
             : []),
-          [
+          ...(!payment || receiptSettings.showGuardian !== false ? [[
             "Parent / guardian",
-            student.parentInfo?.fatherName ||
-              student.parentInfo?.motherName ||
-              "Not recorded",
-          ],
+            student.parentInfo?.fatherName || student.parentInfo?.motherName || "Not recorded",
+          ]] : []),
           [
             payment ? "Payment date" : "Issue date",
             date(payment?.paidAt || challan.createdAt),
           ],
           ["Fee period", snapshot?.month || challan.month],
-          [
+          ...(!payment || receiptSettings.showPaymentMethod !== false ? [[
             payment ? "Payment method" : "Due date",
             payment?.paymentMethod || date(challan.dueDate),
-          ],
+          ]] : []),
+          ...(payment && receiptSettings.showCollector ? [["Collected by", payment.collectedByUserName || "Not recorded"]] : []),
         ].map(([label, value]) => (
           <div key={label}>
             <dt>{label}</dt>
@@ -166,14 +169,19 @@ export function FeeDocument({
           <tr>
             <th>
               {payment
-                ? "Challan fee components (not payment allocation)"
+                ? snapshot?.collection?.allocations?.length ? "Collected fee allocations" : "Challan fee components (not payment allocation)"
                 : "Fee particulars"}
             </th>
             <th>PKR</th>
           </tr>
         </thead>
         <tbody>
-          {rows.map(([key, value]) => (
+          {snapshot?.collection?.allocations?.length ? snapshot.collection.allocations.map((allocation:any) => (
+            <tr key={allocation.challanId}>
+              <td>{allocation.feeMonth} · {allocation.challanNumber}<small className="block">Outstanding before: PKR {amount(allocation.outstandingBeforePKR)} · Remaining after transaction: PKR {amount(allocation.balanceAfterPKR)}</small>{allocation.discountPKR>0?<small className="block">Approved fee discount: PKR {amount(allocation.discountPKR)} · {allocation.discountReason||"Reason not recorded"}</small>:null}{allocation.components?.length ? <small className="block">{allocation.components.map((item:any)=>`${item.label}: PKR ${amount(item.amountPKR)}`).join(" · ")}</small> : null}{allocation.fineAdjustment?.waivedPKR ? <small className="block">Late fine reduced by PKR {amount(allocation.fineAdjustment.waivedPKR)} · {allocation.fineAdjustment.reason}</small> : null}</td>
+              <td>{amount(allocation.amountPKR)}</td>
+            </tr>
+          )) : rows.map(([key, value]) => (
             <tr key={key}>
               <td>
                 {key
@@ -251,11 +259,12 @@ export function FeeDocument({
             : ""}
         </p>
       )}
-      {!embedded && <DocumentSignatures school={school} style={config.style} />}
-      {!embedded && config.style.footer && (
-        <p className="document-note">{config.style.footer}</p>
+      {!embedded && (payment ? receiptSettings.showSignatures : true) && <DocumentSignatures school={school} style={config.style} />}
+      {!embedded && (payment ? receiptSettings.footer : config.style.footer) && (
+        <p className="document-note">{payment ? receiptSettings.footer : config.style.footer}</p>
       )}
-    </article>
+    </article>)}
+    </div>
   );
 }
 export function AcademicDocument({

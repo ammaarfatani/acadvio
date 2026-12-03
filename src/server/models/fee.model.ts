@@ -1,5 +1,6 @@
 import { branchScoped } from "../utils/branchScope";
 import mongoose, { Schema, Document } from "mongoose";
+import { FEE_BILLING_FREQUENCIES } from "../../lib/fee-frequency";
 
 export interface IFeeStructure extends Document {
   schoolId: mongoose.Types.ObjectId;
@@ -18,7 +19,7 @@ export interface IFeeStructure extends Document {
   transportFee: number;
   libraryFee: number;
   computerFee: number;
-  customCharges?: Array<{ label: string; amount: number }>;
+  customCharges?: Array<{ label: string; amount: number; billingFrequency?: typeof FEE_BILLING_FREQUENCIES[number]; billingMonth?: number; billingMonths?: number[]; componentType?: "LAB_FEE" | "ANNUAL_CHARGE" | "OTHER" }>;
   otherCharges: number;
   totalMonthlyFee: number;
   defaultDiscount?: number;
@@ -61,7 +62,14 @@ const FeeStructureSchema = new Schema<IFeeStructure>(
     transportFee: { type: Number, min: 0, default: 0 },
     libraryFee: { type: Number, min: 0, default: 0 },
     computerFee: { type: Number, min: 0, default: 0 },
-    customCharges: [{ label: { type: String, maxlength: 60 }, amount: { type: Number, min: 0 } }],
+    customCharges: [{
+      label: { type: String, maxlength: 60 },
+      amount: { type: Number, min: 0 },
+      billingFrequency: { type: String, enum: FEE_BILLING_FREQUENCIES, default: "MONTHLY" },
+      billingMonth: { type: Number, min: 1, max: 12 },
+      billingMonths: [{ type: Number, min: 1, max: 12 }],
+      componentType: { type: String, enum: ["LAB_FEE", "ANNUAL_CHARGE", "OTHER"], default: "OTHER" },
+    }],
     otherCharges: { type: Number, min: 0, default: 0 },
     totalMonthlyFee: { type: Number, min: 0, required: true },
     defaultDiscount: { type: Number, min: 0, default: 0 },
@@ -111,6 +119,59 @@ FeeStructureSchema.plugin(branchScoped);
 export const FeeStructure =
   mongoose.models.FeeStructure || mongoose.model<IFeeStructure>("FeeStructure", FeeStructureSchema);
 
+export interface IFeeChargeObligation extends Document {
+  schoolId: mongoose.Types.ObjectId;
+  studentId: mongoose.Types.ObjectId;
+  academicSessionId: mongoose.Types.ObjectId;
+  academicSessionName: string;
+  feeStructureId: mongoose.Types.ObjectId;
+  feeComponentId: mongoose.Types.ObjectId;
+  chargeName: string;
+  billingFrequency: typeof FEE_BILLING_FREQUENCIES[number];
+  occurrenceScope: "SESSION" | "LIFETIME";
+  billingOccurrenceKey: string;
+  originalAmountPKR: number;
+  scholarshipAmountPKR: number;
+  concessionAmountPKR: number;
+  waivedAmountPKR: number;
+  netPayablePKR: number;
+  paidAmountPKR: number;
+  outstandingAmountPKR: number;
+  dueDate?: Date;
+  paymentStatus: "NOT_DUE" | "UNPAID" | "PARTIAL" | "PAID" | "WAIVED" | "OVERDUE" | "ZERO_BALANCE";
+  allocationHistory: Array<{ paymentId?: mongoose.Types.ObjectId; challanId?: mongoose.Types.ObjectId; amountPKR: number; allocatedAt: Date }>;
+  auditHistory: Array<{ action: string; userId?: string; userName: string; reason?: string; at: Date; details?: string }>;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const FeeChargeObligationSchema = new Schema<IFeeChargeObligation>({
+  schoolId: { type: Schema.Types.ObjectId, ref: "School", required: true, index: true },
+  studentId: { type: Schema.Types.ObjectId, ref: "Student", required: true },
+  academicSessionId: { type: Schema.Types.ObjectId, ref: "AcademicSession", required: true },
+  academicSessionName: { type: String, required: true, trim: true },
+  feeStructureId: { type: Schema.Types.ObjectId, ref: "FeeStructure", required: true },
+  feeComponentId: { type: Schema.Types.ObjectId, required: true },
+  chargeName: { type: String, required: true, trim: true, maxlength: 60 },
+  billingFrequency: { type: String, enum: FEE_BILLING_FREQUENCIES, required: true },
+  occurrenceScope: { type: String, enum: ["SESSION", "LIFETIME"], required: true },
+  billingOccurrenceKey: { type: String, required: true, trim: true, maxlength: 120 },
+  originalAmountPKR: { type: Number, required: true, min: 0 },
+  scholarshipAmountPKR: { type: Number, default: 0, min: 0 },
+  concessionAmountPKR: { type: Number, default: 0, min: 0 },
+  waivedAmountPKR: { type: Number, default: 0, min: 0 },
+  netPayablePKR: { type: Number, required: true, min: 0 },
+  paidAmountPKR: { type: Number, default: 0, min: 0 },
+  outstandingAmountPKR: { type: Number, required: true, min: 0 },
+  dueDate: { type: Date },
+  paymentStatus: { type: String, enum: ["NOT_DUE", "UNPAID", "PARTIAL", "PAID", "WAIVED", "OVERDUE", "ZERO_BALANCE"], default: "UNPAID", index: true },
+  allocationHistory: [{ paymentId: { type: Schema.Types.ObjectId, ref: "FeePayment" }, challanId: { type: Schema.Types.ObjectId, ref: "FeeChallan" }, amountPKR: { type: Number, min: 0, required: true }, allocatedAt: { type: Date, required: true } }],
+  auditHistory: [{ action: { type: String, required: true }, userId: String, userName: { type: String, required: true }, reason: String, at: { type: Date, required: true }, details: String }],
+}, { timestamps: true });
+FeeChargeObligationSchema.index({ schoolId: 1, branchId: 1, studentId: 1, feeComponentId: 1, occurrenceScope: 1, billingOccurrenceKey: 1 }, { unique: true, name: "uniq_student_fee_charge_occurrence" });
+FeeChargeObligationSchema.plugin(branchScoped);
+export const FeeChargeObligation = mongoose.models.FeeChargeObligation || mongoose.model<IFeeChargeObligation>("FeeChargeObligation", FeeChargeObligationSchema);
+
 export interface IFeeChallan extends Document {
   documentSnapshot?: any;
   previousBalanceInformational?: boolean;
@@ -120,6 +181,11 @@ export interface IFeeChallan extends Document {
   lateFineWaivedAt?: Date;
   lateFineWaivedBy?: string;
   lateFineWaiverReason?: string;
+  lateFineAdjustments?: Array<{ collectionId: string; originalFinePKR: number; adjustedFinePKR: number; waivedPKR: number; dynamicWaivedPKR?: number; storedWaivedPKR?: number; reason: string; authorizedUserId: string; authorizedUserName: string; adjustedAt: Date }>;
+  feeAdjustments?: Array<{ collectionId: string; type: "DISCOUNT" | "FINE_WAIVER"; originalAmountPKR: number; amountPKR: number; reason: string; authorizedUserId: string; authorizedUserName: string; adjustedAt: Date }>;
+  approvedDiscountPKR?: number;
+  approvedFineWaiverPKR?: number;
+  issuedFeeBreakdown?: any;
   earlyDiscountAppliedAt?: Date;
   lateFeePolicyAmount?: number;
   lateFeeFinePolicy?: {
@@ -164,7 +230,7 @@ export interface IFeeChallan extends Document {
   amountPayableAfterDueDate?: number;
   copiesPrintedCount?: number;
   feeBreakdown: {
-    customCharges?: Array<{ label: string; amount: number }>;
+    customCharges?: Array<{ label: string; amount: number; feeComponentId?: mongoose.Types.ObjectId; billingFrequency?: typeof FEE_BILLING_FREQUENCIES[number]; componentType?: "LAB_FEE" | "ANNUAL_CHARGE" | "OTHER" }>;
     admissionFee?: number;
     tuitionFee: number;
     examFee?: number;
@@ -244,7 +310,7 @@ const FeeChallanSchema = new Schema<IFeeChallan>(
     amountPayableAfterDueDate: { type: Number },
     copiesPrintedCount: { type: Number, default: 0 },
     feeBreakdown: {
-      customCharges: [{ label: String, amount: Number }],
+      customCharges: [{ label: String, amount: Number, feeComponentId: { type: Schema.Types.ObjectId }, billingFrequency: { type: String, enum: FEE_BILLING_FREQUENCIES }, componentType: { type: String, enum: ["LAB_FEE", "ANNUAL_CHARGE", "OTHER"] } }],
       admissionFee: { type: Number, default: 0 },
       tuitionFee: { type: Number, required: true, default: 0 },
       examFee: { type: Number, default: 0 },
@@ -312,6 +378,8 @@ FeeChallanSchema.pre("init", function (raw: any) {
   }
 });
 FeeChallanSchema.add({previousBalanceInformational:Boolean,issuedTotalPKR:Number,appliedEarlyDiscountPKR:Number,documentSnapshot:Schema.Types.Mixed,lateFeePolicyAmount:Number,lateFineWaivedAt:Date,lateFineWaivedBy:String,lateFineWaiverReason:String,earlyDiscountAppliedAt:Date,lateFeeAppliedAt:Date});
+FeeChallanSchema.add({lateFineAdjustments:[{collectionId:{type:String,required:true},originalFinePKR:{type:Number,min:0,required:true},adjustedFinePKR:{type:Number,min:0,required:true},waivedPKR:{type:Number,min:0,required:true},dynamicWaivedPKR:{type:Number,min:0,default:0},storedWaivedPKR:{type:Number,min:0,default:0},reason:{type:String,trim:true,maxlength:500,required:true},authorizedUserId:{type:String,required:true},authorizedUserName:{type:String,required:true},adjustedAt:{type:Date,required:true}}]});
+FeeChallanSchema.add({approvedDiscountPKR:{type:Number,min:0,default:0},approvedFineWaiverPKR:{type:Number,min:0,default:0},issuedFeeBreakdown:Schema.Types.Mixed,feeAdjustments:[{collectionId:{type:String,required:true},type:{type:String,enum:["DISCOUNT","FINE_WAIVER"],required:true},originalAmountPKR:{type:Number,min:0,required:true},amountPKR:{type:Number,min:0,required:true},reason:{type:String,trim:true,maxlength:500,required:true},authorizedUserId:{type:String,required:true},authorizedUserName:{type:String,required:true},adjustedAt:{type:Date,required:true}}]});
 FeeChallanSchema.index({ schoolId: 1, challanNumber: 1 }, { unique: true });
 
 FeeChallanSchema.plugin(branchScoped);
@@ -330,6 +398,7 @@ export interface IFeePayment extends Document {
   receiptNumber: string;
   collectedByUserName: string;
   documentSnapshot?: any; paymentRequestId?:string; transactionReference?:string; balanceAfterPKR?:number;
+  collectionTransactionId?: string; collectionReceiptNumber?: string; collectionHash?: string; allocationBreakdown?: Array<{ key: string; label: string; amountPKR: number; feeComponentId?: mongoose.Types.ObjectId; componentType?: "LAB_FEE" | "ANNUAL_CHARGE" | "OTHER"; billingFrequency?: typeof FEE_BILLING_FREQUENCIES[number] }>;
   createdAt: Date;
 }
 
@@ -347,6 +416,7 @@ const FeePaymentSchema = new Schema<IFeePayment>({
   collectedByUserName: { type: String, required: true },
 }, { timestamps: true });
 FeePaymentSchema.add({documentSnapshot:Schema.Types.Mixed,paymentRequestId:String,transactionReference:String,balanceAfterPKR:Number});
+FeePaymentSchema.add({collectionTransactionId:{type:String,index:true},collectionReceiptNumber:String,collectionHash:String,allocationBreakdown:[{key:String,label:String,amountPKR:{type:Number,min:0},feeComponentId:Schema.Types.ObjectId,componentType:{type:String,enum:["LAB_FEE","ANNUAL_CHARGE","OTHER"]},billingFrequency:{type:String,enum:FEE_BILLING_FREQUENCIES}}]});
 FeePaymentSchema.index({schoolId:1,paymentRequestId:1},{unique:true,partialFilterExpression:{paymentRequestId:{$type:"string"}}});
 FeePaymentSchema.index({ schoolId: 1, receiptNumber: 1 }, { unique: true });
 FeePaymentSchema.index({ schoolId: 1, paidAt: -1 });
@@ -360,8 +430,10 @@ export interface IExpense extends Document {
   amountPKR: number;
   expenseDate: Date;
   description?: string;
+  vendorName?: string;
   paymentMethod: "Cash" | "Bank Transfer" | "Cheque" | "Online" | "Other";
   receiptRef?: string;
+  attachment?: { storageId: string; filename: string; mime: string; size: number; uploadedAt: Date; uploadedBy: string };
   loggedByName: string;
   isVoided?: boolean;
   voidReason?: string;
@@ -381,12 +453,14 @@ const ExpenseSchema = new Schema<IExpense>(
     amountPKR: { type: Number, required: true },
     expenseDate: { type: Date, default: Date.now },
     description: { type: String },
+    vendorName: { type: String, trim: true, maxlength: 160 },
     paymentMethod: {
       type: String,
       enum: ["Cash", "Bank Transfer", "Cheque", "Online", "Other"],
       default: "Cash",
     },
     receiptRef: { type: String },
+    attachment: { storageId: String, filename: String, mime: String, size: Number, uploadedAt: Date, uploadedBy: String },
     loggedByName: { type: String, required: true },
     isVoided: { type: Boolean, default: false },
     voidReason: { type: String },

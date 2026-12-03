@@ -82,9 +82,10 @@ export type StudentFeeDirectoryFilters = {
 
 export function calculateEffectiveStudentFee(student: any, structure: any, assignment: any, schoolPolicy: any, month: string, dueDate: Date) {
   if (!structure) return { originalFee: null, concessionAmount: 0, effectiveMonthlyFee: null, feeStatus: "UNASSIGNED" as const };
+  const recurringStructure = { ...structure, customCharges: (structure.customCharges || []).filter((charge: any) => !charge.billingFrequency || charge.billingFrequency === "MONTHLY") };
   const calculation = FeeCalculationService.calculateStudentChallan({
     student: { ...student, feeStructureId: structure._id, feeStructureTitle: structure.title, concessionType: assignment?.concessionType, concessionValue: assignment?.concessionValue, concessionReason: assignment?.concessionReason },
-    structure,
+    structure: recurringStructure,
     schoolPolicy,
     month,
     dueDate,

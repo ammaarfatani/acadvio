@@ -18,6 +18,8 @@ import MarksheetPrintSettingsForm from "./MarksheetPrintSettingsForm";
 export default function DocumentTemplateManager() {
   const { user } = useAuth();
   const [templateCategory, setTemplateCategory] = useState<"school" | "staff" | "challan">("school");
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [feeTab, setFeeTab] = useState<"challan" | "receipt">("challan");
   const drafts = useRef<Record<string, any>>({}),
     canvas = useRef<HTMLDivElement>(null);
   const [notice, setNotice] = useState("");
@@ -117,6 +119,13 @@ export default function DocumentTemplateManager() {
     setType(value);
     setStyle(drafts.current[value] || settings.templates[value]);
   }
+  function openDocument(value: DocumentType) {
+    drafts.current[type] = style;
+    setType(value);
+    setStyle(drafts.current[value] || settings.templates[value]);
+    setTemplateCategory("school");
+    setWorkspaceOpen(true);
+  }
   function move(section: string, direction: number) {
     const next = [...style.sectionOrder],
       i = next.indexOf(section),
@@ -125,7 +134,7 @@ export default function DocumentTemplateManager() {
     [next[i], next[to]] = [next[to], next[i]];
     setStyle({ ...style, sectionOrder: next });
   }
-  if (templateCategory === "challan") return <ChallanTemplateEditor onBack={() => setTemplateCategory("school")} />;
+  if (templateCategory === "challan") return <ChallanTemplateEditor initialTab={feeTab} onBack={() => { setTemplateCategory("school"); setWorkspaceOpen(false); }} />;
   if (templateCategory === "staff") return <StaffCertificateTemplateManager onSchoolCertificates={() => setTemplateCategory("school")} />;
   async function image(key: string, file?: File) {
     if (!file) return;
@@ -264,10 +273,23 @@ export default function DocumentTemplateManager() {
   };
   if (!settings)
     return <p role="status">{error || "Loading document templates…"}</p>;
+  if (!workspaceOpen) {
+    const groups: { title: string; ids: DocumentType[] }[] = [
+      { title: "Examination documents", ids: ["report-card", "exam-admit-card", "transcript"] },
+      { title: "Student documents", ids: ["student-id", "admission", "registration", "student-profile", "character", "leaving", "bonafide", "transfer", "general-certificate", "attendance"] },
+      { title: "Staff documents", ids: ["staff-id", "experience"] },
+    ];
+    return <main className="min-w-0 space-y-6">
+      <header><p className="text-xs font-semibold uppercase tracking-widest text-red-700">School document studio</p><h1 className="mt-1 text-2xl font-semibold">School Document Templates</h1><p className="mt-1 text-sm text-zinc-600">Choose a document to customize. Templates and print layouts are saved for this school.</p></header>
+      {error && <p role="alert" className="rounded border border-red-300 p-3 text-red-700">{error}</p>}
+      <section className="space-y-3"><h2 className="text-lg font-semibold">Finance documents</h2><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3"><article className="flex min-h-36 flex-col justify-between rounded-lg border bg-white p-4"><div><h3 className="font-semibold">Fee Challan</h3><p className="mt-1 text-sm text-zinc-600">Active challan design, selected copies and A4 print layout.</p><p className="mt-2 text-xs text-zinc-500">Active style: {settings.challanTemplate?.design || "Acadivo Default"}</p></div><button type="button" onClick={() => { setFeeTab("challan"); setTemplateCategory("challan"); }} className="mt-4 self-start rounded border px-3 py-2 text-sm font-medium">Manage Template</button></article><article className="flex min-h-36 flex-col justify-between rounded-lg border bg-white p-4"><div><h3 className="font-semibold">Fee Payment Receipt</h3><p className="mt-1 text-sm text-zinc-600">Receipt design, copy configuration and print settings.</p><p className="mt-2 text-xs text-zinc-500">Active style: {settings.templates["fee-receipt"]?.family || "Acadivo default"}</p></div><button type="button" onClick={() => openDocument("fee-receipt")} className="mt-4 self-start rounded border px-3 py-2 text-sm font-medium">Manage Template</button></article><article className="flex min-h-36 flex-col justify-between rounded-lg border bg-white p-4"><div><h3 className="font-semibold">{DOCUMENT_LABELS["fee-statement"]}</h3><p className="mt-1 text-sm text-zinc-600">Student outstanding balance statement.</p><p className="mt-2 text-xs text-zinc-500">Active style: {settings.templates["fee-statement"]?.family || "Acadivo default"}</p></div><button type="button" onClick={() => openDocument("fee-statement")} className="mt-4 self-start rounded border px-3 py-2 text-sm font-medium">Manage Template</button></article></div></section>
+      {groups.map(group => <section key={group.title} className="space-y-3"><h2 className="text-lg font-semibold">{group.title}</h2><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{group.ids.map(id => <article key={id} className="flex min-h-36 flex-col justify-between rounded-lg border bg-white p-4"><div><h3 className="font-semibold">{id === "report-card" ? "Marksheet / Result Card" : DOCUMENT_LABELS[id]}</h3><p className="mt-1 text-sm text-zinc-600">{id === "report-card" ? "Examination marks and result presentation." : id === "exam-admit-card" ? "Student examination entry and schedule." : id === "transcript" ? "Consolidated academic record." : `Configure the school’s ${DOCUMENT_LABELS[id].toLowerCase()} template.`}</p><p className="mt-2 text-xs text-zinc-500">Active style: {settings.templates[id]?.family || "Acadivo default"}</p></div><button type="button" onClick={() => openDocument(id)} className="mt-4 self-start rounded border px-3 py-2 text-sm font-medium">Manage Template</button></article>)}</div></section>)}
+      <section className="space-y-3"><h2 className="text-lg font-semibold">Staff certificates</h2><article className="rounded-lg border bg-white p-4"><p className="font-semibold">Staff Certificate Templates</p><p className="mt-1 text-sm text-zinc-600">Manage supported employment and service certificates.</p><button type="button" onClick={() => setTemplateCategory("staff")} className="mt-4 rounded border px-3 py-2 text-sm font-medium">Manage Templates</button></article></section>
+    </main>;
+  }
   return (
     <main className="document-studio min-w-0 space-y-6">
-      <button type="button" onClick={() => setTemplateCategory("challan")} className="rounded border border-red-300 bg-white px-4 py-3 font-semibold">Fee challans · templates and print settings</button>
-      <div role="tablist" aria-label="Document template categories" className="flex flex-wrap gap-2 border-b pb-3"><button type="button" role="tab" aria-selected="true" className="rounded-md bg-red-700 px-4 py-2 text-sm font-semibold text-white">School certificates & documents</button><button type="button" role="tab" aria-selected="false" onClick={() => setTemplateCategory("staff")} className="rounded-md border px-4 py-2 text-sm">Staff certificates</button></div>
+      <button type="button" onClick={() => setWorkspaceOpen(false)} className="self-start text-sm underline">← All document templates</button>
       <header className="flex flex-wrap items-center justify-between gap-4 border-b pb-5">
         <div>
           <p className="text-xs font-semibold uppercase tracking-widest text-red-700">
@@ -282,6 +304,7 @@ export default function DocumentTemplateManager() {
           </p>
         </div>
         {(type !== "report-card" || marksheetFormat === "default") && <div className="flex flex-wrap gap-2">
+          {type === "fee-receipt" && <button type="button" onClick={() => { setFeeTab("receipt"); setTemplateCategory("challan"); }} className="rounded-md border bg-white px-4 py-3 text-sm font-semibold">Receipt copy & print settings</button>}
           <button
             disabled={busy || imageBusy}
             onClick={() => {

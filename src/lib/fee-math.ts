@@ -71,19 +71,13 @@ export function invoiceTotals(rows: any[]) {
 }
 
 export function challanPrintGroups(invoices: any[]) {
-  const students = new Set<string>();
+  const obligations = new Set<string>();
   return invoices.map((invoice) => {
     const id = String(invoice.studentId?._id || invoice.studentId || "");
-    if (
-      !id ||
-      students.has(id) ||
-      invoice.isVoided ||
-      invoice.status === "VOIDED"
-    )
-      throw Error(
-        "Choose one active saved challan per student before printing.",
-      );
-    students.add(id);
+    const month=feeMonthFromRecord(invoice.monthKey||invoice.month,invoice.dueDate)||String(invoice.month||"");
+    const obligationKey=`${id}:${invoice.academicSession||""}:${month}`;
+    if (!id || obligations.has(obligationKey)) throw Error("Choose only one saved challan per student and fee period.");
+    obligations.add(obligationKey);
     return { invoice, copies: ["STUDENT COPY", "BANK COPY", "SCHOOL COPY"] };
   });
 }

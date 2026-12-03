@@ -5,6 +5,9 @@ import { FeeDefaultersService } from "../services/feeDefaulters.service";
 import { workbookExport, pdfExport } from "../services/reportExport.service";
 import { SchoolService } from "../services/school.service";
 import { z } from "zod";
+import { expenseReport } from "../services/expenseReport.service";
+import { saveExpenseAttachment, readExpenseAttachment, removeExpenseAttachment } from "../services/expenseAttachment.service";
+import { challanTemplateSchema } from "../../lib/challan-template";
 
 const defaulterQuery = z.object({
   asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), branchId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
@@ -100,14 +103,14 @@ export class FinanceController {
       const schoolId = req.user?.schoolId;
       if (!schoolId) throw { statusCode: 400, message: "No school tenant context." };
       const challanId = req.params.challanId as string;
-      const pdfBuffer = await FinanceService.getChallanPdf(schoolId, challanId);
+      const pdfReport = await FinanceService.getChallanPdf(schoolId, challanId, { onePerPage: req.query.layout === "single" });
 
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader(
         "Content-Disposition",
         `attachment; filename="challan-${challanId}.pdf"`,
       );
-      return res.send(pdfBuffer);
+      return res.send(pdfReport.pdf);
     } catch (error) {
       next(error);
     }
@@ -123,21 +126,22 @@ export class FinanceController {
 
       const body = req.body || {};
       const wantsBase64 = body.response === "base64";
-      const pdfBuffer = await FinanceService.getBulkChallansPdf(schoolId, {
+      const pdfReport = await FinanceService.getBulkChallansPdf(schoolId, {
         challanIds: body.challanIds || (req.query.challanIds ? (req.query.challanIds as string).split(",") : undefined),
         classId: body.classId || (req.query.classId as string),
         sectionId: body.sectionId || (req.query.sectionId as string),
         month: body.month || (req.query.month as string),
         academicSession: body.academicSession || (req.query.academicSession as string),
+        template: body.template ? challanTemplateSchema.parse(body.template) : undefined,
       });
 
-      if (wantsBase64) return sendSuccess(res, { file: pdfBuffer.toString("base64"), mime: "application/pdf" });
+      if (wantsBase64) return sendSuccess(res, { file: pdfReport.pdf.toString("base64"), mime: "application/pdf", renderedChallanIds: pdfReport.renderedChallanIds, failures: pdfReport.failures, copyLabels: pdfReport.copyLabels, copiesPerPage: pdfReport.copiesPerPage });
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader(
         "Content-Disposition",
         `attachment; filename="fee-challans-batch.pdf"`,
       );
-      return res.send(pdfBuffer);
+      return res.send(pdfReport.pdf);
     } catch (error) {
       next(error);
     }
@@ -275,6 +279,21 @@ export class FinanceController {
     }
   }
 
+  static async collectMultiplePayments(req: Request, res: Response, next: NextFunction) {
+    try {
+      const schoolId = req.user?.schoolId;
+      if (!schoolId) throw { statusCode: 400, message: "No tenant context." };
+      const result = await FinanceService.collectMultiplePayments(
+        schoolId,
+        req.body,
+        req.user?.email || "Finance Officer",
+        String(req.user?.userId || "unknown"),
+        Boolean(req.user?.permissions?.includes("fees.update")),
+      );
+      return sendSuccess(res, result, "Fee collection recorded and consolidated receipt generated.");
+    } catch (error) { next(error); }
+  }
+
   // Void Challan
   static async voidChallan(req: Request, res: Response, next: NextFunction) {
     try {
@@ -320,6 +339,15 @@ export class FinanceController {
     }
   }
 
+  static async previewBulkChallans(req: Request, res: Response, next: NextFunction) {
+    try {
+      const schoolId = req.user?.schoolId;
+      if (!schoolId) throw { statusCode: 400, message: "No tenant context." };
+      const result = await FinanceService.generateBulkChallans(schoolId, req.body.classId, req.body.month, { ...req.body, previewOnly: true });
+      return sendSuccess(res, result, "Fee challan generation preview calculated.");
+    } catch (error) { next(error); }
+  }
+
   // Expenses
   static async getExpenses(req: Request, res: Response, next: NextFunction) {
     try {
@@ -332,6 +360,16 @@ export class FinanceController {
     } catch (error) {
       next(error);
     }
+  }
+
+  static async exportExpenses(req: Request, res: Response, next: NextFunction) {
+    try {
+      const schoolId = req.user?.schoolId;
+      if (!schoolId) throw { statusCode: 400, message: "No tenant context." };
+      const input = z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), category: z.string().max(40).optional(), format: z.enum(["pdf", "xlsx"]) }).strict().parse(req.query);
+      const result = await expenseReport(schoolId, input, input.format);
+      return sendSuccess(res, { base64: result.buffer.toString("base64"), filename: result.filename, contentType: result.contentType }, "Expense report generated.");
+    } catch (error) { next(error); }
   }
 
   static async createExpense(req: Request, res: Response, next: NextFunction) {
@@ -370,5 +408,23 @@ export class FinanceController {
     } catch (error) {
       next(error);
     }
+  }
+
+  static async updateExpense(req: Request, res: Response, next: NextFunction) {
+    try {
+      const schoolId = req.user?.schoolId;
+      if (!schoolId) throw { statusCode: 400, message: "No tenant context." };
+      const expense = await FinanceService.updateExpense(schoolId, req.params.expenseId as string, req.body, req.user?.email || "Finance Officer");
+      return sendSuccess(res, expense, "Expense updated successfully.");
+    } catch (error) { next(error); }
+  }
+  static async saveExpenseAttachment(req: Request, res: Response, next: NextFunction) {
+    try { const schoolId=req.user?.schoolId; if(!schoolId) throw {statusCode:400,message:"No tenant context."}; const data=await saveExpenseAttachment(schoolId,req.params.expenseId as string,req.body,req.user?.email||"Finance Officer"); return sendSuccess(res,data,"Attachment saved."); } catch(e){next(e);}
+  }
+  static async getExpenseAttachment(req: Request, res: Response, next: NextFunction) {
+    try { const schoolId=req.user?.schoolId; if(!schoolId) throw {statusCode:400,message:"No tenant context."}; const row=await readExpenseAttachment(schoolId,req.params.expenseId as string); return sendSuccess(res,{...row,data:row.data.toString("base64")},"Attachment retrieved."); } catch(e){next(e);}
+  }
+  static async deleteExpenseAttachment(req: Request, res: Response, next: NextFunction) {
+    try { const schoolId=req.user?.schoolId; if(!schoolId) throw {statusCode:400,message:"No tenant context."}; return sendSuccess(res,await removeExpenseAttachment(schoolId,req.params.expenseId as string,req.user?.email||"Finance Officer"),"Attachment removed."); } catch(e){next(e);}
   }
 }

@@ -44,14 +44,19 @@ export class SchoolService {
     };
     feePolicy?: any;
   }) {
+    const { bankDetails, ...profileFields } = data;
+    const updateFields = {
+      ...profileFields,
+      ...(bankDetails ? Object.fromEntries(Object.entries(bankDetails).map(([key, value]) => [`bankDetails.${key}`, value])) : {}),
+    };
     const scope = branchContext.getStore();
     const current = await School.findById(schoolId);
     if (scope?.branchId && hasFeature(current?.plan, "MULTI_BRANCH")) {
-      const branch = await Branch.findOneAndUpdate({ _id:scope.branchId, organizationId:schoolId }, { $set:{...data,...(data.bankDetails?{bankDetailsConfigured:true}:{})} }, { new:true,runValidators:true });
+      const branch = await Branch.findOneAndUpdate({ _id:scope.branchId, organizationId:schoolId }, { $set:{...updateFields,...(bankDetails?{bankDetailsConfigured:true}:{})} }, { new:true,runValidators:true });
       if (!branch) throw { statusCode:404,message:"Branch not found." };
       return this.getSchoolProfile(schoolId);
     }
-    const school = await School.findByIdAndUpdate(schoolId, { $set: data }, { new: true, runValidators: true });
+    const school = await School.findByIdAndUpdate(schoolId, { $set: updateFields }, { new: true, runValidators: true });
     if (!school) {
       throw { statusCode: 404, message: "School profile not found." };
     }

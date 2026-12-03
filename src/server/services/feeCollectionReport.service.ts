@@ -68,6 +68,29 @@ export function allocateFeePayments(billed: number, componentAmounts: Record<str
     return { key, amount, received: (Number(paidInPeriod) || 0) * share, outstanding: Math.max(0, (Number(billed) || 0) * share - (Number(paidThrough) || 0) * share) };
   });
 }
+export function buildRecordedCollectionRows(payments: any[], challans: any[]) {
+  const challansById = new Map(challans.map((row: any) => [String(row._id), row]));
+  let unallocatedPKR = 0;
+  const rows = payments.map((payment: any) => {
+    const challan: any = challansById.get(String(payment.challanId));
+    const amountPKR = round(Number(payment.amountPKR) || 0);
+    const row = { month: monthKey(payment.paidAt), studentName: payment.studentName || challan?.studentName || "Student unavailable", rollNumber: payment.rollNumber || challan?.rollNumber || "", className: payment.className || challan?.className || "", sectionName: challan?.sectionName || "", tuitionFeePKR: 0, labFeePKR: 0, annualChargesPKR: 0, otherAllocatedPKR: 0, unallocatedPKR: 0, totalPKR: amountPKR };
+    const allocations = Array.isArray(payment.allocationBreakdown) ? payment.allocationBreakdown : [];
+    const allocatedTotal = round(allocations.reduce((sum: number, item: any) => sum + Math.max(0, Number(item.amountPKR) || 0), 0));
+    for (const item of allocations) {
+      const value = Math.max(0, Number(item.amountPKR) || 0);
+      if (/^tuitionFee$/i.test(String(item.key))) row.tuitionFeePKR += value;
+      else if (item.componentType === "LAB_FEE" || /^lab(?:oratory)?Fee$/i.test(String(item.key))) row.labFeePKR += value;
+      else if (item.componentType === "ANNUAL_CHARGE" || item.billingFrequency === "ANNUALLY" || /^annualFee$/i.test(String(item.key))) row.annualChargesPKR += value;
+      else if (item.key !== "challanBalance") row.otherAllocatedPKR += value;
+    }
+    row.unallocatedPKR = round(Math.max(0, amountPKR - allocatedTotal));
+    unallocatedPKR += row.unallocatedPKR;
+    row.tuitionFeePKR = round(row.tuitionFeePKR); row.labFeePKR = round(row.labFeePKR); row.annualChargesPKR = round(row.annualChargesPKR); row.otherAllocatedPKR = round(row.otherAllocatedPKR);
+    return row;
+  });
+  return { rows, unallocatedPKR: round(unallocatedPKR), totalCollectedPKR: round(rows.reduce((sum: number, row: any) => sum + row.totalPKR, 0)) };
+}
 export function isFreeAssignedStructure(structure: any) {
   if (!structure) return false;
   const fixed = ["tuitionFee", "admissionFee", "examFee", "transportFee", "libraryFee", "computerFee", "otherCharges", "totalMonthlyFee"];
@@ -126,7 +149,9 @@ export async function feeCollectionReport(actor: AuthenticatedUser, input: { aca
   const challanIds = visibleChallans.map((c: any) => c._id);
   const endInstant = feeReportMonthEnd(to);
   const periodStart = new Date(`${from}-01T00:00:00+05:00`);
-  const payments: any[] = challanIds.length ? await FeePayment.find({ schoolId: actor.schoolId, challanId: { $in: challanIds }, paidAt: { $lte: endInstant } }).select("challanId amountPKR paidAt").lean() : [];
+  const payments: any[] = challanIds.length ? await FeePayment.find({ schoolId: actor.schoolId, challanId: { $in: challanIds }, paidAt: { $lte: endInstant } }).select("challanId amountPKR paidAt studentName rollNumber className allocationBreakdown").lean() : [];
+  const periodPayments = payments.filter(payment => payment.paidAt >= periodStart);
+  const recordedCollections = buildRecordedCollectionRows(periodPayments, visibleChallans);
   const paymentsByChallan = new Map<string, any[]>();
   for (const payment of payments) { const list = paymentsByChallan.get(String(payment.challanId)) || []; list.push(payment); paymentsByChallan.set(String(payment.challanId), list); }
   const sectionMap = new Map<string, Map<string, any>>();
@@ -166,9 +191,19 @@ export async function feeCollectionReport(actor: AuthenticatedUser, input: { aca
     const category = categories.find(c => c.name === key) || categories.find(c => c.id === key);
     const categoryId = category?.id || key;
     let sections = sectionMap.get(categoryId); if (!sections) { sections = new Map(); sectionMap.set(categoryId, sections); }
-    const receivedAll = (paymentsByChallan.get(String(challan._id)) || []).reduce((n, p) => n + Number(p.amountPKR || 0), 0);
-    const receivedInPeriod = (paymentsByChallan.get(String(challan._id)) || []).filter(p => p.paidAt >= periodStart && p.paidAt <= endInstant).reduce((n, p) => n + Number(p.amountPKR || 0), 0);
-    const allocated = allocateFeePayments(billed, Object.fromEntries(rows), receivedAll, receivedInPeriod);
+    const recordedByComponent = new Map<string, number>();
+    const paymentsForChallan = paymentsByChallan.get(String(challan._id)) || [];
+    for (const payment of paymentsForChallan.filter((row: any) => row.paidAt >= periodStart)) for (const allocation of payment.allocationBreakdown || []) {
+      if (allocation.key === "challanBalance") continue;
+      let allocationKey = allocation.key;
+      if (allocationKey.startsWith("custom:")) {
+        const custom = challan.feeBreakdown?.customCharges?.[Number(allocationKey.slice(7))];
+        if (custom) allocationKey = `custom:${String(custom.label || "Custom charge").trim() || "Custom charge"}`;
+      }
+      recordedByComponent.set(allocationKey, (recordedByComponent.get(allocationKey) || 0) + Number(allocation.amountPKR || 0));
+    }
+    const outstandingByComponent = new Map(allocateFeePayments(billed, Object.fromEntries(rows), paymentsForChallan.reduce((n: number, p: any) => n + Number(p.amountPKR || 0), 0), 0).map(item => [item.key, item.outstanding]));
+    const allocated = rows.map(([component, amount]) => ({ key: component, amount: Number(amount), received: recordedByComponent.get(component) || 0, outstanding: outstandingByComponent.get(component) || 0 }));
     for (const { key: component, amount, received: allocatedPeriodPaid, outstanding: allocatedOutstanding } of allocated) {
       if (!sections.has(component)) sections.set(component, { key: component, title: componentLabel(component), previousPKR: 0, currentPKR: 0, totalPKR: 0, receivedPKR: 0, outstandingPKR: 0, months: Object.fromEntries(months.map(m => [m, { billedPKR: 0, receivedPKR: 0, outstandingPKR: 0 }])) });
       const section = sections.get(component)!;
@@ -204,7 +239,7 @@ export async function feeCollectionReport(actor: AuthenticatedUser, input: { aca
   const scope = branchContext.getStore();
   const selectedBranch: any = scope?.branchId ? await Branch.findOne({ _id: scope.branchId, organizationId: actor.schoolId }).select("name").lean() : null;
   const branchLabel = selectedBranch?.name || (scope?.branchId ? "Authorized branch" : "All authorized branches");
-  return { school: { name: school.name || "School", logoUrl: logo, address: school.address || "", phone: school.phone || "" }, branchScope: branchLabel, session: { id: String(session._id), name: session.name, startMonth: sessionStart, endMonth: sessionEnd }, period: { from, to, months }, generatedAt: new Date().toISOString(), categories, totals: { strength: totals.strength, ffs: totals.ffs, nonFfs: totals.nonFfs, sections: [...totals.sections.values()].map((s: any) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, typeof v === "number" ? round(v) : v]))) }, months: [...monthBreakdown.values()].map((m: any) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, typeof v === "number" ? round(v) : v]))) };
+  return { school: { name: school.name || "School", logoUrl: logo, address: school.address || "", phone: school.phone || "" }, branchScope: branchLabel, session: { id: String(session._id), name: session.name, startMonth: sessionStart, endMonth: sessionEnd }, period: { from, to, months }, generatedAt: new Date().toISOString(), collections: recordedCollections.rows, collectionTotals: { totalCollectedPKR: recordedCollections.totalCollectedPKR, unallocatedPKR: recordedCollections.unallocatedPKR, labFeePKR: round(recordedCollections.rows.reduce((n: number, row: any) => n + row.labFeePKR, 0)), annualChargesPKR: round(recordedCollections.rows.reduce((n: number, row: any) => n + row.annualChargesPKR, 0)) }, categories, totals: { strength: totals.strength, ffs: totals.ffs, nonFfs: totals.nonFfs, sections: [...totals.sections.values()].map((s: any) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, typeof v === "number" ? round(v) : v]))) }, months: [...monthBreakdown.values()].map((m: any) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, typeof v === "number" ? round(v) : v]))) };
 }
 
 export async function feeCollectionExcel(report: any) {
@@ -224,6 +259,11 @@ export async function feeCollectionExcel(report: any) {
   const s3 = XLSX.utils.aoa_to_sheet(monthRows); s3["!cols"] = [{ wch: 20 }, ...Array(3).fill({ wch: 30 })];
   for (let r = 1; r < monthRows.length; r++) for (let c = 1; c < 4; c++) { const cell = s3[XLSX.utils.encode_cell({ r, c })]; if (cell?.t === "n") cell.z = "#,##0.00"; }
   XLSX.utils.book_append_sheet(wb, s3, "Month Breakdown");
+  const collections: any[][] = [["Payment Month", "Student", "Roll Number", "Class", "Section", "Tuition Fee Collected", "Lab Fee Collected", "Annual Charges Collected", "Other Allocated", "Unallocated", "Total Collected"], ...(report.collections || []).map((row: any) => [row.month, row.studentName, row.rollNumber, row.className, row.sectionName, row.tuitionFeePKR, row.labFeePKR, row.annualChargesPKR, row.otherAllocatedPKR, row.unallocatedPKR, row.totalPKR])];
+  collections.push(["TOTAL", "", "", "", "", "", "", "", "", Number(report.collectionTotals?.unallocatedPKR || 0), Number(report.collectionTotals?.totalCollectedPKR || 0)]);
+  const s4 = XLSX.utils.aoa_to_sheet(collections); s4["!cols"] = [{ wch: 18 }, { wch: 28 }, { wch: 18 }, { wch: 22 }, { wch: 18 }, ...Array(6).fill({ wch: 24 })];
+  for (let r = 1; r < collections.length; r++) for (let c = 5; c < 11; c++) { const cell = s4[XLSX.utils.encode_cell({ r, c })]; if (cell?.t === "n") cell.z = "#,##0.00"; }
+  XLSX.utils.book_append_sheet(wb, s4, "Actual Collections");
   return XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
 }
 
@@ -296,6 +336,19 @@ export async function feeCollectionPdf(report: any) {
     for (const item of report.months) {
       if (y > doc.page.height - 65) { doc.addPage(); heading(); y = doc.y; drawRow(cols, true); }
       drawRow([item.month, ...[item.billedPKR, item.receivedPKR, item.outstandingPKR].map((v: number) => Number(v).toLocaleString("en-PK", { minimumFractionDigits: 2 }))]);
+    }
+  }
+  if (report.collections?.length) {
+    doc.addPage(); heading(); y = doc.y;
+    doc.font("Helvetica-Bold").fontSize(10).text("Recorded payment collections", 28, y, { width }); y += 18;
+    doc.font("Helvetica").fontSize(7).text(`Recorded receipts: PKR ${Number(report.collectionTotals?.totalCollectedPKR || 0).toLocaleString("en-PK", { minimumFractionDigits: 2 })} · Lab fee: PKR ${Number(report.collectionTotals?.labFeePKR || 0).toLocaleString("en-PK", { minimumFractionDigits: 2 })} · Annual charges: PKR ${Number(report.collectionTotals?.annualChargesPKR || 0).toLocaleString("en-PK", { minimumFractionDigits: 2 })} · Unallocated legacy/balance receipts: PKR ${Number(report.collectionTotals?.unallocatedPKR || 0).toLocaleString("en-PK", { minimumFractionDigits: 2 })}`, 28, y, { width }); y += 18;
+    const headers = ["Paid Month", "Student / Roll", "Class / Section", "Tuition", "Lab Fee", "Annual", "Other", "Unallocated", "Total"];
+    const widths = [width*.11,width*.2,width*.16,width*.09,width*.08,width*.09,width*.08,width*.1,width*.09];
+    const drawCollectionRow = (values: string[], bold = false) => { let x = 28; const h = 19; values.forEach((value, index) => { doc.rect(x, y, widths[index], h).stroke("#777"); doc.font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(6).text(value, x+2, y+5, { width: widths[index]-4, ellipsis: true }); x += widths[index]; }); y += h; };
+    drawCollectionRow(headers, true);
+    for (const row of report.collections) {
+      if (y > doc.page.height - 65) { doc.addPage(); heading(); y = doc.y; drawCollectionRow(headers, true); }
+      drawCollectionRow([row.month || "", [row.studentName, row.rollNumber].filter(Boolean).join(" · "), [row.className, row.sectionName].filter(Boolean).join(" / "), ...[row.tuitionFeePKR,row.labFeePKR,row.annualChargesPKR,row.otherAllocatedPKR,row.unallocatedPKR,row.totalPKR].map((v: number) => Number(v || 0).toLocaleString("en-PK", { minimumFractionDigits: 2 }))]);
     }
   }
   const range = doc.bufferedPageRange();

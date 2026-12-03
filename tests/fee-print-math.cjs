@@ -55,11 +55,12 @@ eq(groups.flatMap((g) => g.copies).length, 30);
 eq(groups[9].invoice.studentId, "student9");
 eq(groups[0].copies, ["STUDENT COPY", "BANK COPY", "SCHOOL COPY"]);
 assert.throws(() =>
-  challanPrintGroups([{ studentId: "same" }, { studentId: "same" }]),
+  challanPrintGroups([{ studentId: "same", month: "2026-12" }, { studentId: "same", month: "2026-12" }]),
 );
 n++;
-assert.throws(() => challanPrintGroups([{ studentId: "a", isVoided: true }]));
+eq(challanPrintGroups([{ studentId: "same", month: "2026-11" }, { studentId: "same", month: "2026-12" }]).length, 2);
+eq(challanPrintGroups([{ studentId: "a", isVoided: true }]).length, 1);
 n++;
 console.log(
-  `PASS: ${n} fee-period, totals, 30-copy grouping and duplicate/void protection checks.`,
+  `PASS: ${n} fee-period, totals, 30-copy grouping, and historical period checks.`,
 );

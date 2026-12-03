@@ -14,7 +14,7 @@ export default function FinanceSettingsPage() {
     bankName: "",
     accountTitle: "",
     accountNumber: "",
-    iban: "", branch:"", instructions:"", enabled:false,
+    iban: "", branch:"", enabled:false,
   });
 
   const [savingPreferences, setSavingPreferences] = useState(false);
@@ -34,7 +34,7 @@ export default function FinanceSettingsPage() {
               bankName: res.data.bankDetails.bankName || "",
               accountTitle: res.data.bankDetails.accountTitle || "",
               accountNumber: res.data.bankDetails.accountNumber || "",
-              iban: res.data.bankDetails.iban || "", branch:res.data.bankDetails.branch||"", instructions:res.data.bankDetails.instructions||"", enabled:!!res.data.bankDetails.enabled,
+              iban: res.data.bankDetails.iban || "", branch:res.data.bankDetails.branch||"", enabled:!!res.data.bankDetails.enabled,
             });
           }
         }
@@ -52,10 +52,11 @@ export default function FinanceSettingsPage() {
     setSavingPreferences(true);
     setError("");
     try {
+      const { instructions: _documentInstructions, ...operationalBankDetails } = bankDetails as typeof bankDetails & { instructions?: string };
       await financeApi.updateSchoolBranding({
         currency: currency as any,
         dateFormat: dateFormat as any,
-        bankDetails,
+        bankDetails: operationalBankDetails,
       });
       setNotice("Financial preferences and challan bank details updated successfully!");
       setTimeout(() => setNotice(null), 3500);
@@ -75,7 +76,7 @@ export default function FinanceSettingsPage() {
           Finance Portal Settings
         </h1>
         <p className="text-xs text-zinc-500">
-          Manage challan bank accounts and financial display preferences across the finance department portal.
+          Manage school bank account details and operational financial preferences for the finance department.
         </p>
       </div>
 
@@ -97,7 +98,7 @@ export default function FinanceSettingsPage() {
       <form onSubmit={handleSavePreferences} className="bg-white border border-zinc-200 p-6 rounded-2xl shadow-xs space-y-5">
         <h2 className="text-sm font-bold text-zinc-950 flex items-center gap-2 border-b border-zinc-100 pb-3">
           <DollarSign className="h-4 w-4 text-school-primary" />
-          Financial & Bank Challan Preferences
+          Financial & Bank Account Preferences
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
@@ -131,8 +132,8 @@ export default function FinanceSettingsPage() {
         <div className="pt-2 border-t border-zinc-100 space-y-3">
           <h3 className="text-xs font-bold text-zinc-900 flex items-center gap-1.5">
             <Building2 className="w-3.5 h-3.5 text-zinc-500" />
-            Official Bank Account on Student Fee Challans
-          </h3><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!bankDetails.enabled} onChange={e=>setBankDetails({...bankDetails,enabled:e.target.checked})}/>Enable parent bank payment submissions</label><label className="block text-sm">Bank branch<input value={bankDetails.branch||""} onChange={e=>setBankDetails({...bankDetails,branch:e.target.value})} className="mt-1 block w-full rounded-lg border p-2"/></label><label className="block text-sm">Payment instructions<input value={bankDetails.instructions||""} onChange={e=>setBankDetails({...bankDetails,instructions:e.target.value})} className="mt-1 block w-full rounded-lg border p-2"/></label>
+            Official Bank Account
+          </h3><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!bankDetails.enabled} onChange={e=>setBankDetails({...bankDetails,enabled:e.target.checked})}/>Enable parent bank payment submissions</label><label className="block text-sm">Bank branch<input value={bankDetails.branch||""} onChange={e=>setBankDetails({...bankDetails,branch:e.target.value})} className="mt-1 block w-full rounded-lg border p-2"/></label>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div>

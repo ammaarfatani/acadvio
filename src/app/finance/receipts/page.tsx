@@ -87,7 +87,7 @@ export default function PrintableReceiptPage() {
 
         <button
           onClick={() =>
-            void printSchoolDocument().catch((e) => setError(e.message))
+            void printSchoolDocument(document.querySelector(".fee-receipt-copies")).catch((e) => setError(e.message))
           }
           disabled={!payment}
           className="inline-flex items-center gap-2 rounded-lg bg-red-600 hover:bg-red-700 px-4 py-2 text-xs font-bold text-white shadow-xs disabled:opacity-50"

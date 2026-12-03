@@ -52,6 +52,8 @@ const report = {
   session: { name: "2026-2027" }, period: { from: "2026-11", to: "2026-11" }, generatedAt: "2026-11-14T10:00:00.000Z",
   categories, totals: { strength: 6, ffs: 1, nonFfs: 5, sections: [{ key: "tuitionFee", title: "Tuition Fee", previousPKR: 300, currentPKR: 10500, totalPKR: 10800, receivedPKR: 1500, outstandingPKR: 9000 }] },
   months: [{ month: "2026-11", billedPKR: 10800, receivedPKR: 1500, outstandingPKR: 9000 }],
+  collections: [{ month: "2026-11", studentName: "Synthetic Student", rollNumber: "S-1", className: "Class 5", sectionName: "A", tuitionFeePKR: 1500, labFeePKR: 500, annualChargesPKR: 500, otherAllocatedPKR: 0, unallocatedPKR: 300, totalPKR: 2800 }],
+  collectionTotals: { totalCollectedPKR: 2800, unallocatedPKR: 300, labFeePKR: 500, annualChargesPKR: 500 },
 };
 
 (async () => {
@@ -62,6 +64,8 @@ const report = {
   ok(strength.some((row) => row[0] === "SCHOOL TOTAL" && row[1] === 6 && row[2] === 1 && row[3] === 5), "Excel has real category strength totals");
   const fees = XLSX.utils.sheet_to_json(workbook.Sheets["Fee Status"], { header: 1, raw: true });
   ok(fees.some((row) => row[0] === "SCHOOL TOTAL" && row[2] === 300 && row[4] === 10800 && row[6] === 9000), "Excel fee totals remain numeric and reconcile");
+  const collections = XLSX.utils.sheet_to_json(workbook.Sheets["Actual Collections"], { header: 1, raw: true });
+  ok(collections.some((row) => row[1] === "Synthetic Student" && row[6] === 500 && row[7] === 500 && row[9] === 300 && row[10] === 2800), "Excel collection export preserves actual lab, annual, legacy and total amounts");
   const pdf = await feeCollectionPdf(report);
   eq(pdf.subarray(0, 4).toString(), "%PDF", "sample PDF is a valid PDF");
   const out = path.resolve(process.env.FEE_COLLECTION_REPORT_TEST_OUTPUT || "output/pdf/students-fee-collection-sample.pdf");

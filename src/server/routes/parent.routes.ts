@@ -322,5 +322,5 @@ router.post(
     }
   },
 );
-router.get("/children/:id/challans/:challanId/pdf",requireExactUserType(UserType.PARENT),requirePermission("children.view"),async(req,res,next)=>{try{return sendSuccess(res,await parentChallanPdf(req.user!,id.parse(req.params.id),id.parse(req.params.challanId)));}catch(e){next(e)}});
+router.get("/children/:id/challans/:challanId/pdf",requireExactUserType(UserType.PARENT),requirePermission("children.view"),async(req,res,next)=>{try{return sendSuccess(res,await parentChallanPdf(req.user!,id.parse(req.params.id),id.parse(req.params.challanId),req.query.layout==="single"));}catch(e){next(e)}});
 export default router;
