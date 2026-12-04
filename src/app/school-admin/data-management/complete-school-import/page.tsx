@@ -731,7 +731,7 @@ export default function CompleteSchoolImportPage() {
                 </span>
               </div>
               <p className="text-xs text-zinc-500 leading-relaxed">
-                Download the official <strong>{PLAN_TIER_DETAILS[selectedPlanTier].name}</strong> blank Excel workbook. Includes field validations, column tooltips, data dropdowns, human-readable headers, and empty entry rows ready for your school.
+                Download the official <strong>{PLAN_TIER_DETAILS[selectedPlanTier].name}</strong> blank Excel workbook. It includes human-readable headers and field guidance; the server validates values and references during preview.
               </p>
               <ul className="text-xs text-zinc-600 space-y-1.5 pt-2">
                 <li className="flex items-center gap-2">
@@ -740,7 +740,7 @@ export default function CompleteSchoolImportPage() {
                 </li>
                 <li className="flex items-center gap-2">
                   <CheckCircle2 size={13} className="text-emerald-500 shrink-0" />
-                  Cell dropdowns & field validation rules
+                  Type, enum, and required-field checks during preview
                 </li>
                 <li className="flex items-center gap-2">
                   <CheckCircle2 size={13} className="text-emerald-500 shrink-0" />

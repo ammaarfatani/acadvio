@@ -36,6 +36,8 @@ import {
   normalizePlanTier,
 } from "../../lib/universal-import-config";
 import { ImportRowStatus, ImportSummary } from "../../lib/bulk-import";
+import { validateImportValue } from "../../lib/universal-import-validation";
+import { FEE_BILLING_FREQUENCIES, monthlyFeeComponentTotal } from "../../lib/fee-frequency";
 import { UserType, UserStatus } from "../constants/roles.constant";
 import { hashPassword } from "../utils/password.util";
 import { withoutBranchScope, branchContext } from "../utils/branchScope";
@@ -216,6 +218,18 @@ export class UniversalImportService {
       availableSheets.some(s => norm(s) === "instructions") &&
       availableSheets.some(s => norm(s) === "index");
 
+    if (isMasterWorkbook) {
+      const recognized = new Set([
+        "instructions",
+        "index",
+        ...Object.values(UNIVERSAL_ENTITIES).flatMap(def => [norm(def.sheetName), norm(def.key)]),
+      ]);
+      const unsupportedSheets = availableSheets.filter(sheet => !recognized.has(norm(sheet)));
+      if (unsupportedSheets.length) {
+        throw { statusCode: 400, message: `Workbook contains unsupported worksheet${unsupportedSheets.length === 1 ? "" : "s"}: ${unsupportedSheets.join(", ")}. Use the current Acadivo template.` };
+      }
+    }
+
     const targetEntities: EntityDefinition[] = [];
 
     if (isMasterWorkbook) {
@@ -230,7 +244,11 @@ export class UniversalImportService {
       const detectedBySheet = Object.values(UNIVERSAL_ENTITIES).find(
         def => norm(def.sheetName) === norm(availableSheets[0]) || norm(def.key) === norm(availableSheets[0])
       );
-      const def = UNIVERSAL_ENTITIES[entityKey] || detectedBySheet || UNIVERSAL_ENTITIES.students;
+      const def = UNIVERSAL_ENTITIES[entityKey] || detectedBySheet;
+      if (!def) throw { statusCode: 400, message: `Unknown import entity or worksheet '${availableSheets[0] || entityKey}'.` };
+      if (availableSheets.length && norm(availableSheets[0]) !== norm(def.sheetName) && norm(availableSheets[0]) !== norm(def.key)) {
+        throw { statusCode: 400, message: `Expected a '${def.sheetName}' worksheet but found '${availableSheets[0]}'.` };
+      }
       targetEntities.push(def);
     }
 
@@ -250,6 +268,8 @@ export class UniversalImportService {
 
       // Map columns from row 0
       const colMap = new Map<string, number>();
+      const unsupportedHeaders: string[] = [];
+      const seenColumnKeys = new Set<string>();
       for (let c = range.s.c; c <= range.e.c; c++) {
         const cell = sheet[XLSX.utils.encode_cell({ r: 0, c })];
         const rawLabel = clean(cell?.v);
@@ -269,8 +289,21 @@ export class UniversalImportService {
         );
 
         if (matched) {
+          if (seenColumnKeys.has(matched.key)) {
+            throw { statusCode: 400, message: `Worksheet '${sheetName}' contains more than one column for '${matched.label}'. Keep one column and retry.` };
+          }
+          seenColumnKeys.add(matched.key);
           colMap.set(matched.key, c);
+        } else {
+          unsupportedHeaders.push(rawLabel);
         }
+      }
+
+      if (unsupportedHeaders.length) {
+        throw {
+          statusCode: 400,
+          message: `Worksheet '${sheetName}' contains unsupported column${unsupportedHeaders.length === 1 ? "" : "s"}: ${unsupportedHeaders.join(", ")}. Remove them or use the latest Acadivo template.`,
+        };
       }
 
       // Check for required columns
@@ -326,7 +359,7 @@ export class UniversalImportService {
 
           let val = cell?.v;
           if (["studentId","admissionNumber","employeeId","rollNumber"].includes(col.key) && typeof val === "number" && cell?.w) val = cell.w;
-          if (col.type === "date" || col.key.toLowerCase().includes("date")) {
+          if (col.type === "date") {
             val = parseDateCell(val, book);
           } else if (val instanceof Date) {
             val = val.toISOString().slice(0, 10);
@@ -343,9 +376,7 @@ export class UniversalImportService {
           if (col.required && !strVal) {
             issues.push(`${col.label} is required.`);
           }
-          if (strVal.length > 2000) {
-            issues.push(`${col.label} exceeds 2,000 characters.`);
-          }
+          issues.push(...validateImportValue(col, strVal));
         }
 
         // If the entire row is blank or is the example row, skip
@@ -395,6 +426,7 @@ export class UniversalImportService {
       students,
       feeStructures,
       feeChallans,
+      feePayments,
       exams,
       payrollRecords,
     ] = await withoutBranchScope(() =>
@@ -412,6 +444,7 @@ export class UniversalImportService {
         Student.find({ schoolId }).select("_id studentId admissionNumber rollNumber classId sectionId academicSessionId status").lean(),
         FeeStructure.find({ schoolId }).lean(),
         FeeChallan.find({ schoolId }).select("_id challanNumber studentId month totalAmountPKR paidAmountPKR remainingAmountPKR status").lean(),
+        FeePayment.find({ schoolId }).select("_id receiptNumber challanId challanNumber amountPKR").lean(),
         ExamSchedule.find({ schoolId }).select("_id title term academicSessionId status").lean(),
         PayrollRecord.find({ schoolId }).select("_id employeeId month reference status").lean(),
       ])
@@ -431,6 +464,7 @@ export class UniversalImportService {
       students: students as any[],
       feeStructures: feeStructures as any[],
       feeChallans: feeChallans as any[],
+      feePayments: feePayments as any[],
       exams: exams as any[],
       payrollRecords: payrollRecords as any[],
       // Dynamic ID mapping for rows imported within this batch
@@ -479,6 +513,43 @@ export class UniversalImportService {
       }
     });
     ctx.feeChallans.forEach((c: any) => existingKeys.add(`challan:${norm(c.challanNumber)}`));
+    ctx.feePayments.forEach((p: any) => p.receiptNumber && existingKeys.add(`receipt:${norm(p.receiptNumber)}`));
+
+    // Payment records reconcile against challans during migration. Validate these
+    // before the challan sheet is mapped so bad receipts cannot inflate balances.
+    const receiptRows = new Map<string, StagedRow[]>();
+    const knownChallanNumbers = new Set([
+      ...ctx.feeChallans.map((challan: any) => norm(challan.challanNumber)),
+      ...rows.filter(row => row.entity === "feeChallans" && row.status === "VALID").map(row => norm(row.values.challanNumber)),
+    ]);
+    for (const row of rows.filter(item => item.entity === "feePayments")) {
+      const amount = Number(row.values.amountPKR);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        row.status = "INVALID";
+        row.issues.push("Amount Paid (PKR) must be greater than zero.");
+      }
+      const challanKey = norm(row.values.challanNumber);
+      if (challanKey && !knownChallanNumbers.has(challanKey)) {
+        row.status = "INVALID";
+        row.issues.push(`Challan '${row.values.challanNumber}' was not found in this school or workbook.`);
+      }
+      const receiptKey = `receipt:${norm(row.values.receiptNumber)}`;
+      if (existingKeys.has(receiptKey)) {
+        row.status = "DUPLICATE";
+        row.issues.push(`Receipt number '${row.values.receiptNumber}' already exists.`);
+      }
+      const duplicates = receiptRows.get(receiptKey) || [];
+      duplicates.push(row);
+      receiptRows.set(receiptKey, duplicates);
+    }
+    for (const [key, duplicates] of receiptRows) {
+      if (duplicates.length > 1) {
+        for (const row of duplicates) {
+          row.status = "DUPLICATE";
+          row.issues.push(`Receipt number '${row.values.receiptNumber}' is repeated in this workbook.`);
+        }
+      }
+    }
 
     // Validate each row
     for (const row of rows) {
@@ -790,6 +861,22 @@ export class UniversalImportService {
             for (const key of feeAmounts) if (v[key] !== undefined && v[key] !== "" && (!Number.isFinite(Number(v[key])) || Number(v[key]) < 0)) throw new Error(`${key} must be a non-negative amount.`);
             if (paid > total) throw new Error("paidAmountPKR cannot exceed totalAmountPKR.");
 
+            const linkedPaymentRows = rows.filter(item => item.entity === "feePayments" && norm(item.values.challanNumber) === norm(v.challanNumber));
+            let openingPaidAmount = paid;
+            let openingRemainingAmount = rem;
+            if (linkedPaymentRows.length) {
+              const invalidPayment = linkedPaymentRows.find(item => item.status !== "VALID");
+              if (invalidPayment) throw new Error(`Linked payment row ${invalidPayment.rowNumber} is invalid; resolve its receipt before importing this challan.`);
+              const allocatedPaidAmount = linkedPaymentRows.reduce((sum, item) => sum + Number(item.values.amountPKR), 0);
+              if (Math.abs(allocatedPaidAmount - paid) > 0.01) {
+                throw new Error(`Paid Amount (${paid}) does not reconcile with linked receipt total (${allocatedPaidAmount}).`);
+              }
+              // Receipts are applied after the challan is inserted. Start from
+              // zero here to avoid applying the imported payments a second time.
+              openingPaidAmount = 0;
+              openingRemainingAmount = total;
+            }
+
             row.data = {
               schoolId,
               challanNumber: v.challanNumber,
@@ -812,9 +899,9 @@ export class UniversalImportService {
                 scholarship: Number(v.scholarship) || 0,
               },
               totalAmountPKR: total,
-              paidAmountPKR: paid,
-              remainingAmountPKR: rem,
-              status: v.status === "VOIDED" ? "VOIDED" : total === 0 && paid === 0 ? "ZERO_BALANCE" : ["PAID", "PENDING", "OVERDUE", "PARTIAL", "ZERO_BALANCE"].includes(v.status) ? v.status : paid >= total ? "PAID" : "PENDING",
+              paidAmountPKR: openingPaidAmount,
+              remainingAmountPKR: openingRemainingAmount,
+              status: v.status === "VOIDED" ? "VOIDED" : total === 0 && openingPaidAmount === 0 ? "ZERO_BALANCE" : ["PAID", "PENDING", "OVERDUE", "PARTIAL", "ZERO_BALANCE"].includes(v.status) ? linkedPaymentRows.length ? "PENDING" : v.status : openingPaidAmount >= total ? "PAID" : "PENDING",
             };
             break;
           }
@@ -910,8 +997,34 @@ export class UniversalImportService {
           }
 
           case "feeStructures": {
-            const feeAmountFields = ["admissionFee", "tuitionFee", "examFee", "transportFee", "libraryFee", "computerFee", "otherCharges", "totalMonthlyFee", "defaultDiscount", "lateFeeFineRate", "earlyDiscountAmount", "lateFineAmount", "lateFineDailyRate", "lateFineCap"];
+            const feeAmountFields = ["admissionFee", "tuitionFee", "examFee", "transportFee", "libraryFee", "computerFee", "labFee", "otherCharges", "totalMonthlyFee", "defaultDiscount", "lateFeeFineRate", "earlyDiscountAmount", "lateFineAmount", "lateFineDailyRate", "lateFineCap"];
             for (const key of feeAmountFields) if (v[key] !== undefined && v[key] !== "" && (!Number.isFinite(Number(v[key])) || Number(v[key]) < 0)) throw new Error(`${key} must be a non-negative amount.`);
+            const classScope = v.classScope || "SPECIFIC";
+            if (!["SPECIFIC", "ALL"].includes(classScope)) throw new Error("Class Applicability must be SPECIFIC or ALL.");
+            if (classScope === "SPECIFIC" && !v.classRef) throw new Error("Class Ref is required when Class Applicability is SPECIFIC.");
+            let customCharges: Array<{ label: string; amount: number; billingFrequency: typeof FEE_BILLING_FREQUENCIES[number]; billingMonth?: number; billingMonths?: number[]; componentType: "LAB_FEE" | "ANNUAL_CHARGE" | "OTHER" }> = [];
+            if (v.customChargesJson) {
+              try {
+                const parsed = JSON.parse(v.customChargesJson);
+                if (!Array.isArray(parsed) || parsed.length > 50) throw new Error("expected an array of at most 50 components");
+                customCharges = parsed.map((entry: any, index: number) => {
+                  const amount = Number(entry.amount);
+                  const frequency = entry.billingFrequency || "MONTHLY";
+                  const componentType = entry.componentType || "OTHER";
+                  const monthValid = (n: any) => Number.isInteger(Number(n)) && Number(n) >= 1 && Number(n) <= 12;
+                  if (!clean(entry.label) || clean(entry.label).length > 60) throw new Error(`component ${index + 1} needs a label (maximum 60 characters)`);
+                  if (!Number.isFinite(amount) || amount < 0) throw new Error(`component ${index + 1} amount must be non-negative`);
+                  if (!FEE_BILLING_FREQUENCIES.includes(frequency)) throw new Error(`component ${index + 1} has unsupported billingFrequency`);
+                  if (!["LAB_FEE", "ANNUAL_CHARGE", "OTHER"].includes(componentType)) throw new Error(`component ${index + 1} has unsupported componentType`);
+                  if (entry.billingMonth !== undefined && !monthValid(entry.billingMonth)) throw new Error(`component ${index + 1} billingMonth must be 1-12`);
+                  if (entry.billingMonths !== undefined && (!Array.isArray(entry.billingMonths) || entry.billingMonths.some((month: any) => !monthValid(month)))) throw new Error(`component ${index + 1} billingMonths must contain months 1-12`);
+                  return { label: clean(entry.label), amount, billingFrequency: frequency, billingMonth: entry.billingMonth === undefined ? undefined : Number(entry.billingMonth), billingMonths: entry.billingMonths?.map(Number), componentType };
+                });
+              } catch (error: any) {
+                throw new Error(`Custom Fee Components JSON is invalid: ${error.message || "use a JSON array"}.`);
+              }
+            }
+            if (Number(v.labFee || 0) > 0) customCharges.push({ label: "Lab Fee", amount: Number(v.labFee), billingFrequency: "MONTHLY", componentType: "LAB_FEE" });
             let lateFineStages: Array<{ daysAfterDue: number; fineAmount: number }> = [];
             if (v.lateFineStagesJson) {
               try {
@@ -926,7 +1039,9 @@ export class UniversalImportService {
               schoolId,
               title: v.title,
               academicSession: v.sessionRef,
-              className: v.classRef,
+              classScope,
+              className: classScope === "ALL" ? "All Classes" : v.classRef,
+              classCategoryName: v.classCategoryName || undefined,
               sectionName: v.sectionRef,
               admissionFee: Number(v.admissionFee) || 0,
               tuitionFee: Number(v.tuitionFee) || 0,
@@ -934,8 +1049,9 @@ export class UniversalImportService {
               transportFee: Number(v.transportFee) || 0,
               libraryFee: Number(v.libraryFee) || 0,
               computerFee: Number(v.computerFee) || 0,
+              customCharges,
               otherCharges: Number(v.otherCharges) || 0,
-              totalMonthlyFee: Number(v.totalMonthlyFee) || 0,
+              totalMonthlyFee: Math.max(0, Number(v.tuitionFee || 0) + Number(v.examFee || 0) + Number(v.transportFee || 0) + Number(v.libraryFee || 0) + Number(v.computerFee || 0) + Number(v.otherCharges || 0) + monthlyFeeComponentTotal(customCharges) - Number(v.defaultDiscount || 0)),
               defaultDiscount: Number(v.defaultDiscount) || 0,
               lateFeeFineRate: Number(v.lateFeeFineRate) || 0,
               dueDateDay: Number(v.dueDateDay) || 10,

@@ -1,11 +1,12 @@
 import mongoose from "mongoose";
 import { AcademicSession } from "../models/academicSession.model";
 import { AuditLog } from "../models/auditLog.model";
-import { FeeChargeObligation, FeeStructure } from "../models/fee.model";
+import { FeeChargeObligation, FeeChallan, FeeStructure } from "../models/fee.model";
 import { Student } from "../models/student.model";
 import { feeStructureEligible, studentFeeAssignment } from "../../lib/student-fee-assignment";
 import { calculateEffectiveStudentFee } from "./studentFeeDirectory.service";
 import { SchoolService } from "./school.service";
+import { classifyAnnualChargeOccurrences } from "./annualChargeReconciliation";
 
 type AssignmentInput = {
   academicSessionId: string;
@@ -69,9 +70,25 @@ export class AnnualChargeService {
     const occurrenceScope = frequency === "ANNUALLY" ? "SESSION" : "LIFETIME";
     const occurrenceKey = frequency === "ANNUALLY" ? String(session._id) : "LIFETIME";
     const studentIds = students.map((student) => student._id);
-    const existing = await FeeChargeObligation.find({ schoolId, studentId: { $in: studentIds }, feeComponentId: component._id, occurrenceScope, billingOccurrenceKey: occurrenceKey }).select("studentId").lean();
-    const existingIds = new Set(existing.map((row: any) => String(row.studentId)));
+    const occurrenceFilter = { schoolId, studentId: { $in: studentIds }, feeComponentId: component._id, occurrenceScope, billingOccurrenceKey: occurrenceKey };
+    const existing = await FeeChargeObligation.find(occurrenceFilter).select("studentId academicSessionId feeStructureId feeComponentId occurrenceScope billingOccurrenceKey").lean();
+    const occurrenceState = classifyAnnualChargeOccurrences(existing as any[], {
+      studentIds: studentIds.map(String), academicSessionId: String(session._id), feeStructureId: String(structure._id),
+      feeComponentId: String(component._id), occurrenceScope, billingOccurrenceKey: occurrenceKey,
+    });
+    const existingIds = occurrenceState.assignedStudentIds;
+    const inconsistentCount = occurrenceState.inconsistentStudentIds.size;
     const newStudents = students.filter((student) => !existingIds.has(String(student._id)));
+    const historicalChargeRows: any[] = newStudents.length ? await FeeChallan.find({
+      schoolId,
+      studentId: { $in: newStudents.map((student) => student._id) },
+      academicSession: session.name,
+      isVoided: { $ne: true },
+      status: { $ne: "VOIDED" },
+      "feeBreakdown.customCharges": { $elemMatch: { feeComponentId: component._id, billingFrequency: frequency, componentType: "ANNUAL_CHARGE" } },
+    }).select("studentId challanNumber month totalAmountPKR paidAmountPKR remainingAmountPKR").lean() : [];
+    const historicalChargeStudentIds = new Set(historicalChargeRows.map((row: any) => String(row.studentId)));
+    const reconciliationRequired = inconsistentCount > 0 || historicalChargeStudentIds.size > 0;
     const amount = Math.round(Number(component.amount) * 100) / 100;
     const preview = {
       totalActiveStudents: candidates.length,
@@ -80,17 +97,21 @@ export class AnnualChargeService {
       fullySponsoredOrFullScholarshipExcluded: fullScholarshipExcluded,
       missingFeeConfiguration,
       studentsUsingAnotherStructure,
-      alreadyAssigned: students.length - newStudents.length,
-      skippedStudents: 0,
-      newAssignments: newStudents.length,
+      alreadyAssigned: existingIds.size,
+      inconsistentExisting: inconsistentCount,
+      historicalChargesNeedReview: historicalChargeStudentIds.size,
+      reconciliationRequired,
+      skippedStudents: reconciliationRequired ? Math.max(inconsistentCount, historicalChargeStudentIds.size) : 0,
+      newAssignments: reconciliationRequired ? 0 : newStudents.length,
       applicableConcessionsPKR: 0,
-      totalNewPayablePKR: Math.round(newStudents.length * amount * 100) / 100,
+      totalNewPayablePKR: reconciliationRequired ? 0 : Math.round(newStudents.length * amount * 100) / 100,
       chargeName: component.label,
       billingFrequency: frequency,
       academicSession: session.name,
       previewOnly: Boolean(input.previewOnly),
     };
     if (input.previewOnly) return preview;
+    if (reconciliationRequired) throw { statusCode: 409, message: `${inconsistentCount} obligation record(s) have inconsistent metadata and ${historicalChargeStudentIds.size} student(s) have matching annual charges in historical challans without a verified obligation. No new charges were assigned; reconcile these records before retrying.` };
 
     let assigned = 0;
     const dueDate = input.dueDate ? new Date(`${input.dueDate}T00:00:00.000Z`) : undefined;
@@ -119,16 +140,43 @@ export class AnnualChargeService {
         if (result.upsertedCount) assigned++;
       } catch (error: any) {
         if (error?.code !== 11000) throw error;
+        const duplicate: any = await FeeChargeObligation.findOne(idempotencyFilter).select("studentId academicSessionId feeStructureId feeComponentId occurrenceScope billingOccurrenceKey").lean();
+        const duplicateState = classifyAnnualChargeOccurrences(duplicate ? [duplicate] : [], {
+          studentIds: [String(student._id)], academicSessionId: String(session._id), feeStructureId: String(structure._id),
+          feeComponentId: String(component._id), occurrenceScope, billingOccurrenceKey: occurrenceKey,
+        });
+        if (!duplicateState.assignedStudentIds.has(String(student._id))) {
+          throw { statusCode: 409, message: `A conflicting existing charge record prevents safe assignment for ${student.name}. No duplicate was created; reconcile the existing record before retrying.` };
+        }
       }
     }
 
     if (assigned) await AuditLog.create({ schoolId, action: "ANNUAL_CHARGES_ASSIGNED", performedByName: actor.name, details: `Assigned ${component.label} to ${assigned} student(s) for session ${session.name}. New original liability: PKR ${(assigned * amount).toFixed(2)}.` });
-    return { ...preview, assigned, alreadyAssigned: students.length - assigned, newAssignments: assigned, totalNewPayablePKR: Math.round(assigned * amount * 100) / 100, previewOnly: false };
+    const persisted: any[] = await FeeChargeObligation.find(occurrenceFilter).select("studentId academicSessionId feeStructureId feeComponentId occurrenceScope billingOccurrenceKey").lean();
+    const persistedState = classifyAnnualChargeOccurrences(persisted, {
+      studentIds: studentIds.map(String), academicSessionId: String(session._id), feeStructureId: String(structure._id),
+      feeComponentId: String(component._id), occurrenceScope, billingOccurrenceKey: occurrenceKey,
+    });
+    if (persistedState.inconsistentStudentIds.size || persistedState.assignedStudentIds.size !== students.length) {
+      throw { statusCode: 409, message: "The persisted assignment count does not match the eligible student set. No further charges were created; refresh the records and reconcile before retrying." };
+    }
+    return { ...preview, assigned, alreadyAssigned: Math.max(0, students.length - assigned), newAssignments: assigned, inconsistentExisting: 0, reconciliationRequired: false, totalNewPayablePKR: Math.round(assigned * amount * 100) / 100, previewOnly: false };
   }
 
   static async list(schoolId: string, filters: { academicSessionId?: string; paymentStatus?: string; search?: string; skip?: number; limit?: number }) {
     const baseQuery: any = { schoolId };
-    if (filters.academicSessionId) baseQuery.academicSessionId = new mongoose.Types.ObjectId(filters.academicSessionId);
+    let selectedSession: any = null;
+    if (filters.academicSessionId) {
+      selectedSession = await AcademicSession.findOne({ _id: filters.academicSessionId, schoolId }).select("name").lean();
+      const sessionId = new mongoose.Types.ObjectId(filters.academicSessionId);
+      // Include same-occurrence records with legacy metadata mismatches so the UI can expose
+      // and reconcile the row instead of showing an empty table beside "already assigned".
+      baseQuery.$or = [
+        { academicSessionId: sessionId },
+        ...(selectedSession ? [{ academicSessionName: selectedSession.name }] : []),
+        { occurrenceScope: "SESSION", billingOccurrenceKey: String(sessionId) },
+      ];
+    }
     const matching = filters.search?.trim();
     if (matching) {
       const escaped = matching.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -147,7 +195,15 @@ export class AnnualChargeService {
     const studentIds = obligations.map((row: any) => row.studentId);
     const students: any[] = await Student.find({ _id: { $in: studentIds }, schoolId }).select("name studentId rollNumber className classCategoryName sectionName parentInfo.fatherName").lean();
     const studentMap = new Map(students.map((student) => [String(student._id), student]));
-    const rows = obligations.map((row: any) => ({ ...row, student: studentMap.get(String(row.studentId)) || null }));
+    const rows = obligations.map((row: any) => ({
+      ...row,
+      student: studentMap.get(String(row.studentId)) || null,
+      sessionMetadataMismatch: Boolean(filters.academicSessionId && selectedSession && (
+        String(row.academicSessionId) !== String(filters.academicSessionId)
+        || (row.occurrenceScope === "SESSION" && row.billingOccurrenceKey !== String(filters.academicSessionId))
+        || row.academicSessionName !== selectedSession.name
+      )),
+    }));
     const [total, totals] = await Promise.all([
       FeeChargeObligation.countDocuments(rowQuery),
       FeeChargeObligation.aggregate([{ $match: baseQuery }, { $group: { _id: null, assigned: { $sum: "$netPayablePKR" }, collected: { $sum: "$paidAmountPKR" }, outstanding: { $sum: "$outstandingAmountPKR" } } }]),

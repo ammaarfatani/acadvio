@@ -15,7 +15,7 @@ export class UniversalTemplateService {
   /**
    * Generates a plan-specific Blank Migration Template (.xlsx).
    * Contains only the worksheets authorized for that plan tier, with headers,
-   * row 1 format instructions, dropdown validations, and empty entry rows.
+   * row 1 format instructions, field examples, and empty entry rows.
    */
   static generatePlanBlankTemplate(planTierInput: SubscriptionPlanTier | string = "ENTERPRISE"): Buffer {
     const tier = normalizePlanTier(planTierInput);
@@ -240,7 +240,7 @@ export class UniversalTemplateService {
     } else {
       rows.push([
         "BLANK MIGRATION TEMPLATE",
-        `This is a clean, formatted template containing the correct column headers, format instructions, and dropdown validations for your ${details.name}. Enter your school's records starting on row 2 (underneath the guidance row).`,
+        `This is a clean, formatted template containing the current import column headers and format instructions for your ${details.name}. Enter your school's records starting on row 3 (underneath the guidance row). Valid values are listed in the field instructions.`,
       ]);
       rows.push([""]);
     }
@@ -794,25 +794,40 @@ export class UniversalTemplateService {
     if (isProfessionalOrEnterprise) {
       const feeStructuresData: any[][] = [];
       for (let g = 1; g <= 10; g++) {
-        feeStructuresData.push([
-          `FEE-G${g}-2025`,
-          `Grade ${g} Standard Fee Structure 2025-2026`,
-          "2025-2026",
-          `Grade ${g}`,
-          "",
-          g <= 5 ? "8000" : "10000",
-          g <= 5 ? "6000" : "8500",
-          "1500",
-          "0",
-          "500",
-          g <= 5 ? "500" : "1000",
-          "0",
-          g <= 5 ? "8000" : "11000",
-          "0",
-          "500",
-          "10",
-          mainBranchRef,
-        ]);
+        const feeExample: Record<string, string> = {
+          structureRef: `FEE-G${g}-2025`,
+          title: `Grade ${g} Standard Fee Structure 2025-2026`,
+          sessionRef: "2025-2026",
+          classScope: "SPECIFIC",
+          classRef: `Grade ${g}`,
+          classCategoryName: g <= 5 ? "Primary" : g <= 8 ? "Middle School" : "Secondary",
+          sectionRef: "",
+          admissionFee: "8000",
+          tuitionFee: g <= 5 ? "6000" : "8500",
+          examFee: "1500",
+          transportFee: "0",
+          libraryFee: "500",
+          computerFee: g <= 5 ? "500" : "1000",
+          labFee: "0",
+          otherCharges: "0",
+          customChargesJson: '[{"label":"Science Lab","amount":400,"billingFrequency":"MONTHLY","componentType":"LAB_FEE"},{"label":"Annual Resource Pack","amount":2400,"billingFrequency":"ANNUALLY","billingMonth":9,"componentType":"ANNUAL_CHARGE"}]',
+          defaultDiscount: "0",
+          lateFeeFineRate: "500",
+          dueDateDay: "10",
+          earlyDiscountEnabled: "false",
+          earlyDiscountType: "FIXED",
+          earlyDiscountAmount: "0",
+          earlyDiscountDaysBeforeDue: "0",
+          lateFineModel: "DISABLED",
+          lateFineAmount: "0",
+          lateFineGraceDays: "0",
+          lateFineDailyRate: "0",
+          lateFineRateType: "FIXED",
+          lateFineCap: "0",
+          lateFineStagesJson: "",
+          branchRef: mainBranchRef,
+        };
+        feeStructuresData.push(UNIVERSAL_ENTITIES.feeStructures.columns.map(column => feeExample[column.key] || ""));
       }
       this.addEntitySheet(book, UNIVERSAL_ENTITIES.feeStructures, false, feeStructuresData);
       this.addEntitySheet(book, UNIVERSAL_ENTITIES.feeChallans, false, challansData);
